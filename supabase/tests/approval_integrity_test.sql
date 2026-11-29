@@ -103,6 +103,15 @@ select tests.expect_error(
   'jobs_approval_provenance'
 );
 
+insert into public.jobs (
+  id, business_id, customer_id, job_number, title, source_type
+) values (
+  'd0000000-0000-4000-8000-0000000000a2',
+  '00000000-0000-4000-8000-000000000001',
+  'c0000000-0000-4000-8000-0000000000a1',
+  'J-4009', 'Properly approved', 'TEST'
+);
+
 -- A revision and a calculation for the job an approval will name.
 insert into public.roof_geometry_revisions (
   id, business_id, job_id, revision, state, outline, planes, provenance, fingerprint, accepted_at
@@ -166,18 +175,13 @@ select tests.expect_error(
   'jobs_approval_provenance'
 );
 
-insert into public.jobs (
-  id, business_id, customer_id, job_number, title, source_type,
-  operator_approved, operator_approved_at, operator_approved_fingerprint,
-  operator_approved_revision_id, operator_approved_snapshot_id
-) values (
-  'd0000000-0000-4000-8000-0000000000a2',
-  '00000000-0000-4000-8000-000000000001',
-  'c0000000-0000-4000-8000-0000000000a1',
-  'J-4009', 'Properly approved', 'TEST',
-  true, '2026-11-29T00:00:00.000Z', '0123456789abcdef',
-  'e0000000-0000-4000-8000-0000000000b1', 'f0000000-0000-4000-8000-0000000000c1'
-);
+update public.jobs
+   set operator_approved = true,
+       operator_approved_at = '2026-11-29T00:00:00.000Z',
+       operator_approved_fingerprint = '0123456789abcdef',
+       operator_approved_revision_id = 'e0000000-0000-4000-8000-0000000000b1',
+       operator_approved_snapshot_id = 'f0000000-0000-4000-8000-0000000000c1'
+ where id = 'd0000000-0000-4000-8000-0000000000a2';
 
 select tests.expect_count(
   'an approval that names its geometry, revision, calculation and time is accepted',
