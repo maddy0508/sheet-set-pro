@@ -84,6 +84,22 @@ export function quoteReleaseBlocker(
   return geometry.state === 'CURRENT' ? null : geometry.reason;
 }
 
+/**
+ * Quotes still open to the customer (issued or accepted) whose priced revision is no
+ * longer the roof on screen. They need re-pricing before they can be invoiced, so the
+ * job attention list surfaces them when the operator approves a new revision.
+ */
+export function staleOpenQuotes<T extends { status: string; geometryFingerprint: string | null }>(
+  quotes: readonly T[],
+  planes: readonly PlaneGeometry[],
+): T[] {
+  return quotes.filter(
+    (quote) =>
+      (quote.status === 'issued' || quote.status === 'accepted') &&
+      quoteGeometryState(quote, planes).state !== 'CURRENT',
+  );
+}
+
 export function evaluateApproval(record: ApprovalRecord, planes: readonly PlaneGeometry[]): ApprovalState {
   const current = geometryApprovalFingerprint(planes);
 

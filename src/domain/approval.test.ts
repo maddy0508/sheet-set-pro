@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { evaluateApproval, geometryApprovalFingerprint, quoteGeometryState, quoteReleaseBlocker, releaseBlocker } from './approval';
+import { evaluateApproval, geometryApprovalFingerprint, quoteGeometryState, quoteReleaseBlocker, releaseBlocker, staleOpenQuotes } from './approval';
 import { EMPTY_CATALOGUE, orderGradeBlockers } from './validation';
 import type { PlaneGeometry } from './types';
 import type { Job } from '@/data/types';
@@ -160,6 +160,33 @@ describe('quote acceptance gate', () => {
   it('refuses to accept a quote priced from an older roof revision', () => {
     const quote = { geometryFingerprint: geometryApprovalFingerprint([plane()]) };
     expect(quoteReleaseBlocker(quote, [plane({ lengthMm: 4900 })])).toMatch(/before accepting or invoicing/);
+  });
+});
+
+describe('stale open quotes', () => {
+  const planes = [plane()];
+  const quote = (over: { status: string; geometryFingerprint: string | null }) => ({
+    id: 'quote-1',
+    ...over,
+  });
+
+  it('reports an issued quote priced from an older revision', () => {
+    const stale = quote({ status: 'issued', geometryFingerprint: geometryApprovalFingerprint([plane({ lengthMm: 4900 })]) });
+    expect(staleOpenQuotes([stale], planes)).toEqual([stale]);
+  });
+
+  it('reports an accepted quote whose revision has since changed', () => {
+    const stale = quote({ status: 'accepted', geometryFingerprint: null });
+    expect(staleOpenQuotes([stale], planes)).toEqual([stale]);
+  });
+
+  it('leaves current, draft and declined quotes out of the attention list', () => {
+    const quotes = [
+      quote({ status: 'issued', geometryFingerprint: geometryApprovalFingerprint(planes) }),
+      quote({ status: 'draft', geometryFingerprint: null }),
+      quote({ status: 'declined', geometryFingerprint: null }),
+    ];
+    expect(staleOpenQuotes(quotes, planes)).toEqual([]);
   });
 });
 
