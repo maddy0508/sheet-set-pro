@@ -144,6 +144,39 @@ describe('turning an AI analysis into a roof proposal', () => {
     expect(proposal.provenance.imageRef).toBe('synthetic-aerial.jpg');
   });
 
+  it('carries the imagery record into the provenance, with its capture date', () => {
+    const imagery = {
+      source: 'aerial_provider' as const,
+      provider: 'Nearmap',
+      capturedAt: '2026-10-14',
+      licence: 'measurement_permitted' as const,
+      attribution: '© Nearmap Ltd',
+      reference: 'synthetic-aerial.jpg',
+    };
+    const proposal = proposeGeometry({
+      analysis: SYNTHETIC_ANALYSIS,
+      candidateId: 'roof-1',
+      transform: TRANSFORM,
+      pitchMicrodeg: PITCH,
+      fall: 'south',
+      imagery,
+    });
+    expect(proposal.provenance.imagery).toEqual(imagery);
+    expect(proposal.provenance.capturedAt).toBe('2026-10-14');
+  });
+
+  it('records no imagery when the operator has not said where the image came from', () => {
+    const proposal = proposeGeometry({
+      analysis: SYNTHETIC_ANALYSIS,
+      candidateId: 'roof-1',
+      transform: TRANSFORM,
+      pitchMicrodeg: PITCH,
+      fall: 'south',
+    });
+    expect(proposal.provenance.imagery).toBeNull();
+    expect(proposal.provenance.capturedAt).toBeNull();
+  });
+
   it('never presents an uncalibrated proposal as a measured roof', () => {
     const proposal = proposeGeometry({
       analysis: SYNTHETIC_ANALYSIS,
