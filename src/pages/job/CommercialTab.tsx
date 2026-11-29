@@ -1,8 +1,8 @@
 import { useMemo, useState } from 'react';
 import { useStore } from '@/data/store';
-import { applyMargin, computeTotals } from '@/domain/pricing';
+import { applyMargin, computeTotals, repriceLineStructure } from '@/domain/pricing';
 import { formatAreaM2, formatCents, MM_PER_M } from '@/domain/units';
-import type { DocLine } from '@/data/types';
+import type { DocLine, Quote } from '@/data/types';
 import { Badge, Card, Field, Modal, Notice, Stat, UnitInput } from '@/ui';
 import { IconAlert, IconCheck, IconDoc } from '@/ui/icons';
 import { quoteDocument } from '@/lib/document';
@@ -25,6 +25,7 @@ export function CommercialTab({ job, planes, computation, profile }: JobTabProps
   const [pdfNotice, setPdfNotice] = useState('');
   const [issueError, setIssueError] = useState('');
   const [quoteActionError, setQuoteActionError] = useState('');
+  const [repriceNotice, setRepriceNotice] = useState('');
   const [previewQuoteId, setPreviewQuoteId] = useState<string | null>(null);
   const [validUntil, setValidUntil] = useState(() => {
     const date = new Date();
@@ -91,6 +92,20 @@ export function CommercialTab({ job, planes, computation, profile }: JobTabProps
     ? quoteDocument({ quote: previewQuote, job, customer, company, catalogueVerified })
     : null;
 
+  const repriceQuote = (quote: Quote) => {
+    const lines = repriceLineStructure(quote.lines, pricedLines);
+    const result = actions.repriceQuote(quote.id, lines, margin);
+    if (!result.ok) {
+      setQuoteActionError(result.message ?? 'The quote could not be re-priced.');
+      setRepriceNotice('');
+      return;
+    }
+    setQuoteActionError('');
+    setRepriceNotice(
+      `Estimate revision ${result.estimate?.revision ?? ''} saved from quote ${quote.number} at the current roof revision. The original quote is unchanged; issue the new revision when ready.`,
+    );
+  };
+
   return (
     <div className="grid" style={{ gap: 16 }}>
       <div className="grid grid-4">
@@ -110,6 +125,12 @@ export function CommercialTab({ job, planes, computation, profile }: JobTabProps
       {quoteActionError && (
         <Notice tone="warn" icon={<IconAlert />}>
           {quoteActionError}
+        </Notice>
+      )}
+
+      {repriceNotice && (
+        <Notice tone="ok" icon={<IconCheck />}>
+          {repriceNotice}
         </Notice>
       )}
 
@@ -255,7 +276,8 @@ export function CommercialTab({ job, planes, computation, profile }: JobTabProps
             priced from a different roof revision.
           </strong>{' '}
           The roof has changed since then, so issue a new quote from the current revision before accepting or
-          invoicing the old one.
+          invoicing the old one. <strong>Re-price</strong> carries the quote's line order and unit rates onto the current
+          geometry as a new estimate revision, leaving the old quote untouched.
         </Notice>
       )}
 
@@ -325,6 +347,16 @@ export function CommercialTab({ job, planes, computation, profile }: JobTabProps
                       <button type="button" className="btn btn-ghost btn-sm" onClick={() => saveQuotePdf(quote.id)}>
                         PDF
                       </button>
+                      {quoteStates.get(quote.id)?.state !== 'CURRENT' && (
+                        <button
+                          type="button"
+                          className="btn btn-ghost btn-sm"
+                          title="Create a new estimate at the current roof using this quote's line order and unit rates"
+                          onClick={() => repriceQuote(quote)}
+                        >
+                          Re-price
+                        </button>
+                      )}
                       {quote.status === 'issued' && (
                         <>
                           <button

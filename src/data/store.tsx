@@ -24,7 +24,7 @@ import { loadWorkspace, persistStateChange } from './remote';
 import { computeTotals } from '@/domain/pricing';
 import { checkAllocation, checkInvoiceVoid, checkPaymentAmount, decideGst } from '@/domain/commercial';
 import { fingerprint } from '@/domain/units';
-import { geometryApprovalFingerprint, quoteReleaseBlocker, releaseBlocker } from '@/domain/approval';
+import { geometryApprovalFingerprint, quoteGeometryState, quoteReleaseBlocker, releaseBlocker } from '@/domain/approval';
 import { planRunMm } from '@/domain/roof3d';
 import { captureInvoiceSnapshot, captureQuoteSnapshot } from '@/lib/document';
 import type { EvidenceKind, FlashingKind, MeasurementGrade, SourceType } from '@/domain/types';
@@ -99,6 +99,12 @@ export type Actions = {
   deactivateMeasurement: (id: string) => void;
   saveProfile: (profile: CatalogueProfile) => void;
   saveEstimate: (jobId: string, lines: DocLine[], marginBp: number, labourCents: number) => Estimate;
+  /** Saves a new estimate revision from a stale quote's line structure at the current geometry. */
+  repriceQuote: (
+    quoteId: string,
+    lines: DocLine[],
+    marginBp: number,
+  ) => { ok: boolean; estimate?: Estimate; message?: string };
   issueQuote: (jobId: string, estimateId: string, validUntil: string | null) => { ok: boolean; message?: string };
   setQuoteStatus: (quoteId: string, status: Quote['status']) => { ok: boolean; message?: string };
   createInvoice: (jobId: string, quoteId: string | null) => { ok: boolean; message?: string };
@@ -119,6 +125,35 @@ export type Actions = {
 function isCatalogueVerified(state: AppState, job: Job): boolean {
   const profile = state.catalogue.find((candidate) => candidate.id === job.profileId);
   return profile?.verificationState === 'VERIFIED';
+}
+
+function buildEstimate(
+  state: AppState,
+  jobId: string,
+  lines: DocLine[],
+  marginBp: number,
+  labourCents: number,
+): Estimate {
+  const totals = computeTotals(
+    lines.map((line) => ({ qtyMicro: line.qtyMicro, unitPriceCents: line.unitPriceCents })),
+    { gstRateBp: state.company.gstRateBp, gstApplied: state.company.gstRegistered === true },
+  );
+  return {
+    id: uid(),
+    jobId,
+    revision: state.estimates.filter((e) => e.jobId === jobId).length + 1,
+    lines,
+    marginBp,
+    labourCents,
+    totals: {
+      subtotalCents: totals.subtotalCents + labourCents,
+      gstCents: totals.gstCents,
+      totalCents: totals.totalCents + labourCents,
+    },
+    fingerprint: fingerprint({ lines, marginBp, labourCents }),
+    createdAt: nowIso(),
+    updatedAt: nowIso(),
+  };
 }
 
 export type SyncState = {
@@ -505,33 +540,39 @@ export function AppStoreProvider({ children }: { children: ReactNode }) {
         })),
 
       saveEstimate: (jobId, lines, marginBp, labourCents) => {
-        const company = stateRef.current.company;
-        const totals = computeTotals(
-          lines.map((line) => ({ qtyMicro: line.qtyMicro, unitPriceCents: line.unitPriceCents })),
-          { gstRateBp: company.gstRateBp, gstApplied: company.gstRegistered === true },
-        );
-        const estimate: Estimate = {
-          id: uid(),
-          jobId,
-          revision: stateRef.current.estimates.filter((e) => e.jobId === jobId).length + 1,
-          lines,
-          marginBp,
-          labourCents,
-          totals: {
-            subtotalCents: totals.subtotalCents + labourCents,
-            gstCents: totals.gstCents,
-            totalCents: totals.totalCents + labourCents,
-          },
-          fingerprint: fingerprint({ lines, marginBp, labourCents }),
-          createdAt: nowIso(),
-          updatedAt: nowIso(),
-        };
+        const estimate = buildEstimate(stateRef.current, jobId, lines, marginBp, labourCents);
         commit((prev) => ({
           ...prev,
           estimates: [estimate, ...prev.estimates],
           activity: withActivity(prev, 'estimate.saved', 'estimate', estimate.id, `Estimate revision ${estimate.revision}.`),
         }));
         return estimate;
+      },
+
+      repriceQuote: (quoteId, lines, marginBp) => {
+        const current = stateRef.current;
+        const quote = current.quotes.find((candidate) => candidate.id === quoteId);
+        if (!quote) return { ok: false, message: 'Quote not found.' };
+        const planes = current.planes.filter((plane) => plane.jobId === quote.jobId);
+        if (quoteGeometryState(quote, planes).state === 'CURRENT') {
+          return { ok: false, message: 'This quote already matches the current roof revision.' };
+        }
+        if (lines.length === 0) return { ok: false, message: 'There are no current priced lines to re-price from.' };
+        // The old quote is never edited: re-pricing creates a new estimate revision so the
+        // customer's original document and its fingerprint remain on record.
+        const estimate = buildEstimate(current, quote.jobId, lines, marginBp, 0);
+        commit((prev) => ({
+          ...prev,
+          estimates: [estimate, ...prev.estimates],
+          activity: withActivity(
+            prev,
+            'estimate.repriced',
+            'estimate',
+            estimate.id,
+            `Estimate revision ${estimate.revision} re-priced from quote ${quote.number} at the current roof revision.`,
+          ),
+        }));
+        return { ok: true, estimate };
       },
 
       issueQuote: (jobId, estimateId, validUntil) => {

@@ -42,6 +42,44 @@ export function applyMargin(costCents: number, marginBp: number): number {
   return mulDivRound(costCents, 10_000 + marginBp, 10_000);
 }
 
+export type StructuredLine = {
+  key: string;
+  qtyMicro: number;
+  unit: string;
+  unitPriceCents: number;
+};
+
+/**
+ * Re-prices an existing quote against the current bill of materials without touching
+ * the quote. Line order follows the quote, quantities and descriptions come from the
+ * current geometry, and a quoted unit rate is carried over when the unit still matches.
+ * Lines that no longer exist are dropped; new lines are appended.
+ */
+export function repriceLineStructure<T extends StructuredLine>(
+  quoted: readonly T[],
+  current: readonly T[],
+): T[] {
+  const freshByKey = new Map(current.map((line) => [line.key, line]));
+  const used = new Set<string>();
+  const repriced: T[] = [];
+
+  for (const quotedLine of quoted) {
+    const fresh = freshByKey.get(quotedLine.key);
+    if (!fresh || used.has(quotedLine.key)) continue;
+    used.add(quotedLine.key);
+    repriced.push(
+      fresh.unit === quotedLine.unit
+        ? { ...fresh, unitPriceCents: quotedLine.unitPriceCents }
+        : fresh,
+    );
+  }
+
+  for (const fresh of current) {
+    if (!used.has(fresh.key)) repriced.push(fresh);
+  }
+  return repriced;
+}
+
 /** Allocations must never exceed the payment or the invoice. */
 export function remainingBalance(totalCents: number, allocatedCents: number): number {
   return totalCents - allocatedCents;

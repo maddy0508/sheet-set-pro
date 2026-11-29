@@ -54,7 +54,8 @@ npm run typecheck
   against a stale revision. Issued quotes carry the same fingerprint, so a quote whose priced revision
   no longer matches the roof cannot be accepted, drafted into an invoice, or issued. The dashboard
   attention list flags any issued or accepted quote that needs re-pricing, with a link straight to the
-  job's commercial tab.
+  job's commercial tab. Re-pricing there carries the quote's line order and quoted unit rates onto the
+  current geometry as a new estimate revision, leaving the original quote on record.
 - **Failures are explicit.** Missing rules produce named codes and excluded lines, never zeros.
 
 ## Storage
