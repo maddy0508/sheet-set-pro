@@ -50,6 +50,30 @@ source nothing posts to (`sheet-set-pro-controller`), which the Automation Servi
 requires because `trigger` is a non-nullable column. Every run after the first is
 started by the controller calling `POST /v1/{automation_id}/dispatch`.
 
+A dispatch the service answers with 200/201 has been *accepted*, not started. The
+controller reads the run status in the body and only counts `PENDING` or `RUNNING`
+as dispatched; anything else is a refusal and is reported, never returned as
+success. The service says why it refused in `status_detail`:
+
+| `status_detail` | Controller |
+| --- | --- |
+| `kind = daily_sandbox_limit` | stop immediately, naming the quota — the org cannot start another sandbox until the window resets, so a second request only earns the same refusal |
+| `transient = false` | stop, naming the kind; the service has said retrying will not help |
+| `transient = true`, or no detail | retry, up to `MAX_DISPATCH_ATTEMPTS` (3), then raise naming the last reason |
+
+The request itself can fail before any of that, and the two kinds are not alike:
+
+| Failure | Error | Controller |
+| --- | --- | --- |
+| DNS, TCP, TLS, timeout | `TransportError` | retry — the service decided nothing |
+| HTTP 5xx | `HttpError(status)` | retry — the service failed, it may clear |
+| HTTP 4xx | `HttpError(status)` | stop at once — the request is wrong or not allowed, and the answer will not change |
+
+`HttpError` keeps `status` and `detail`, and the error raised when the budget runs out is
+the same type carrying the same status, so the reason survives to the run's callback.
+
+Nothing polls: each attempt is a single request, and the chain either hands over or stops.
+
 Stopping is the default: the loop continues only on `OUTCOME: progress` with a
 verified pushed commit. `blocked`, `complete`, an unverifiable report, or an
 exception all stop the chain and leave the automation ready to be dispatched again

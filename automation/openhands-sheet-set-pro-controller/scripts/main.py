@@ -59,6 +59,14 @@ DEFAULT_DEVELOPMENT_BRANCH = "openhands/autonomous-dev"
 
 MAX_DISPATCH_ATTEMPTS = 3
 DISPATCH_RETRY_DELAY_SECONDS = 5
+# The service accepts a dispatch (200/201) and then decides whether to start a run. Only a run
+# reported as PENDING or RUNNING counts as dispatched: the acceptance status of the HTTP request
+# says nothing about whether a sandbox was allocated.
+DISPATCH_STARTED_STATUSES = frozenset({"PENDING", "RUNNING"})
+# A daily sandbox quota is not a race that a second request wins. The organisation cannot start
+# another sandbox until the window resets, so the controller stops and says so instead of sending
+# the same refusal three times.
+NON_TRANSIENT_DISPATCH_KINDS = frozenset({"daily_sandbox_limit"})
 HTTP_TIMEOUT_SECONDS = 45.0
 
 ACTIVE_RUN_STATUSES = frozenset({"PENDING", "RUNNING"})
@@ -80,6 +88,31 @@ SessionRunner = Callable[["Settings", Mapping[str, str]], "SessionResult"]
 
 class ControllerError(RuntimeError):
     """A failure the operator must know about. Message text is already redacted."""
+
+
+class TransportError(ControllerError):
+    """The request never reached the service: DNS, TCP, TLS or a timeout.
+
+    The service decided nothing, so the same request may be sent again.
+    """
+
+
+class HttpError(ControllerError):
+    """The service answered with a status outside 2xx.
+
+    `status` and `detail` are kept so a caller can tell a 4xx (the request is wrong or not
+    allowed, and the service will answer the same way however often it is asked) from a 5xx
+    (the service failed, and the request may succeed later).
+    """
+
+    def __init__(self, message: str, status: int, detail: str = "") -> None:
+        super().__init__(message)
+        self.status = status
+        self.detail = detail
+
+    @property
+    def retryable(self) -> bool:
+        return self.status >= 500
 
 
 class ReportError(ControllerError):
@@ -364,14 +397,18 @@ class ApiClient:
         request = urllib.request.Request(url, data=body, headers=headers, method=method)
         try:
             status, raw = self.transport(request, self.timeout)
-        except Exception as exc:  # network, DNS, TLS
-            raise ControllerError(
-                f"{method} {url.split('?')[0]} failed: {type(exc).__name__}"
+        except Exception as exc:  # network, DNS, TLS, timeout
+            raise TransportError(
+                f"{method} {url.split('?')[0]} failed: {type(exc).__name__}: {exc}"
             ) from None
 
         if not 200 <= status < 300:
             detail = redact(str(_decode(raw)), self.secrets)[:300]
-            raise ControllerError(f"{method} {url.split('?')[0]} returned {status}: {detail}")
+            raise HttpError(
+                f"{method} {url.split('?')[0]} returned {status}: {detail}",
+                status=status,
+                detail=detail,
+            )
         return _decode(raw)
 
     def list_runs(self, automation_id: str, limit: int = 20) -> list[dict[str, Any]]:
@@ -394,21 +431,97 @@ class ApiClient:
         for attempt in range(1, MAX_DISPATCH_ATTEMPTS + 1):
             try:
                 result = self.request("POST", path, {})
-                LOG.info("Dispatched the next automation run.")
-                return result if isinstance(result, dict) else {}
-            except ControllerError as exc:
+            except TransportError as exc:
+                # Nothing reached the service, so the request is still worth sending.
                 last = exc
                 LOG.error(
-                    "Dispatch attempt %s/%s failed: %s",
+                    "Dispatch attempt %s/%s could not reach the service: %s",
                     attempt,
                     MAX_DISPATCH_ATTEMPTS,
                     exc,
                 )
-                if attempt < MAX_DISPATCH_ATTEMPTS:
-                    time.sleep(DISPATCH_RETRY_DELAY_SECONDS)
-        raise ControllerError(
-            f"Unable to dispatch the next run: {last}" if last else "Unable to dispatch the next run"
-        )
+            except HttpError as exc:
+                # A 5xx may clear; a 4xx will answer the same way however often it is sent.
+                if not exc.retryable:
+                    raise
+                last = exc
+                LOG.error(
+                    "Dispatch attempt %s/%s returned %s: %s",
+                    attempt,
+                    MAX_DISPATCH_ATTEMPTS,
+                    exc.status,
+                    exc.detail,
+                )
+            else:
+                payload = result if isinstance(result, dict) else {}
+                status = run_status(payload)
+                if status in DISPATCH_STARTED_STATUSES:
+                    LOG.info(
+                        "Dispatched run %s, reported %s. The service decides whether it starts.",
+                        run_identifier(payload) or "unknown",
+                        status,
+                    )
+                    return payload
+                refusal = DispatchRefusal.from_payload(payload)
+                if refusal.kind in NON_TRANSIENT_DISPATCH_KINDS:
+                    raise ControllerError(
+                        "the service refused to start a run because the organisation's daily "
+                        f"sandbox quota is exhausted ({refusal.describe()}). No retry is attempted: "
+                        "raise the quota or wait for the window to reset."
+                    )
+                if refusal.transient is False:
+                    raise ControllerError(
+                        f"the service refused to start a run ({refusal.describe()}). It is marked "
+                        "non-transient, so the dispatch is not retried."
+                    )
+                last = ControllerError(
+                    refusal.describe()
+                    or f"the service did not confirm a started run (status {status or 'missing'})"
+                )
+                LOG.warning(
+                    "Dispatch attempt %s/%s was not started: %s",
+                    attempt,
+                    MAX_DISPATCH_ATTEMPTS,
+                    last,
+                )
+            if attempt < MAX_DISPATCH_ATTEMPTS:
+                time.sleep(DISPATCH_RETRY_DELAY_SECONDS)
+        if last is None:
+            raise ControllerError("Unable to dispatch the next run")
+        message = f"Unable to dispatch the next run after {MAX_DISPATCH_ATTEMPTS} attempts: {last}"
+        # Keep the status and the service's detail: the operator reads this to decide what to do.
+        if isinstance(last, HttpError):
+            raise HttpError(message, status=last.status, detail=last.detail)
+        if isinstance(last, TransportError):
+            raise TransportError(message)
+        raise ControllerError(message)
+
+
+@dataclass(frozen=True)
+class DispatchRefusal:
+    """Why the service did not start a run, as far as it is willing to say."""
+
+    kind: str = ""
+    detail: str = ""
+    transient: bool | None = None
+
+    @classmethod
+    def from_payload(cls, payload: Mapping[str, Any]) -> "DispatchRefusal":
+        for key in ("status_detail", "error_detail"):
+            raw = payload.get(key)
+            if isinstance(raw, Mapping):
+                transient = raw.get("transient")
+                return cls(
+                    kind=str(raw.get("kind") or "").strip(),
+                    detail=str(raw.get("detail") or raw.get("message") or "").strip(),
+                    transient=transient if isinstance(transient, bool) else None,
+                )
+        return cls()
+
+    def describe(self) -> str:
+        if self.kind and self.detail:
+            return f"{self.kind}: {self.detail}"
+        return self.kind or self.detail
 
 
 def parse_runs(payload: Any) -> list[dict[str, Any]]:

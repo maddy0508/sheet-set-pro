@@ -14,6 +14,7 @@ import json
 import sys
 import types
 import unittest
+import urllib.error
 import urllib.request
 from contextlib import contextmanager
 from pathlib import Path
@@ -798,7 +799,9 @@ class OrchestrationTests(unittest.TestCase):
         )
 
     def test_progress_publishes_state_dispatches_and_completes(self):
-        transport = RecordingTransport()
+        transport = RecordingTransport(
+            {("POST", "/dispatch"): (201, {"id": "run-2", "status": "PENDING"})}
+        )
         code, publish = self._main(
             transport, controller.ControllerState(), result=self.session_result()
         )
@@ -916,7 +919,9 @@ class ApiContractTests(unittest.TestCase):
         )
 
     def test_dispatch_uses_the_documented_route(self):
-        transport = RecordingTransport()
+        transport = RecordingTransport(
+            {("POST", "/dispatch"): (201, {"id": "run-1", "status": "PENDING"})}
+        )
         controller.ApiClient(
             api_base="https://app.all-hands.dev/api/automation",
             api_key="k",
@@ -924,6 +929,293 @@ class ApiContractTests(unittest.TestCase):
         ).dispatch("auto-1")
         self.assertEqual(transport.calls[0][0], "POST")
         self.assertTrue(transport.calls[0][1].endswith("/v1/auto-1/dispatch"))
+
+    def test_a_skipped_successor_is_retried_rather_than_treated_as_started(self):
+        replies = [
+            (200, json.dumps({"id": "run-1", "status": "SKIPPED"}).encode()),
+            (200, json.dumps({"id": "run-2", "status": "PENDING"}).encode()),
+        ]
+        seen = []
+
+        def transport(request, timeout):
+            seen.append(request.full_url)
+            return replies[len(seen) - 1]
+
+        with mock.patch.object(controller, "DISPATCH_RETRY_DELAY_SECONDS", 0):
+            result = controller.ApiClient(
+                api_base="https://app.all-hands.dev/api/automation",
+                api_key="k",
+                transport=transport,
+            ).dispatch("auto-1")
+
+        self.assertEqual(result["id"], "run-2")
+        self.assertEqual(len(seen), 2)
+
+    def test_a_daily_sandbox_limit_refusal_is_not_retried(self):
+        """The org cannot start another sandbox today; three dispatches change nothing."""
+        seen = []
+
+        def transport(request, timeout):
+            seen.append(request.full_url)
+            return 201, json.dumps(
+                {
+                    "id": "run-1",
+                    "status": "SKIPPED",
+                    "status_detail": {
+                        "kind": "daily_sandbox_limit",
+                        "detail": "Usage limit reached. Request a quota increase.",
+                        "transient": False,
+                    },
+                }
+            ).encode()
+
+        with mock.patch.object(controller, "DISPATCH_RETRY_DELAY_SECONDS", 0):
+            with self.assertRaises(controller.ControllerError) as caught:
+                controller.ApiClient(
+                    api_base="https://app.all-hands.dev/api/automation",
+                    api_key="k",
+                    transport=transport,
+                ).dispatch("auto-1")
+
+        self.assertEqual(len(seen), 1)
+        message = str(caught.exception)
+        self.assertIn("daily_sandbox_limit", message)
+        self.assertIn("quota", message.lower())
+
+    def test_a_response_marked_not_transient_is_not_retried(self):
+        seen = []
+
+        def transport(request, timeout):
+            seen.append(request.full_url)
+            return 200, json.dumps(
+                {
+                    "id": "run-1",
+                    "status": "SKIPPED",
+                    "status_detail": {"kind": "automation_inactive", "detail": "Automation is paused.", "transient": False},
+                }
+            ).encode()
+
+        with mock.patch.object(controller, "DISPATCH_RETRY_DELAY_SECONDS", 0):
+            with self.assertRaises(controller.ControllerError) as caught:
+                controller.ApiClient(
+                    api_base="https://app.all-hands.dev/api/automation",
+                    api_key="k",
+                    transport=transport,
+                ).dispatch("auto-1")
+
+        self.assertEqual(len(seen), 1)
+        self.assertIn("automation_inactive", str(caught.exception))
+
+    def test_a_transient_refusal_is_retried_and_the_next_dispatch_is_returned(self):
+        replies = [
+            (
+                200,
+                {
+                    "id": "run-1",
+                    "status": "SKIPPED",
+                    "status_detail": {"kind": "slot_closing", "detail": "Previous run still closing.", "transient": True},
+                },
+            ),
+            (201, {"id": "run-2", "status": "PENDING", "status_detail": None}),
+        ]
+        seen = []
+
+        def transport(request, timeout):
+            seen.append(request.full_url)
+            return 200, json.dumps(replies[len(seen) - 1][1]).encode()
+
+        with mock.patch.object(controller, "DISPATCH_RETRY_DELAY_SECONDS", 0):
+            result = controller.ApiClient(
+                api_base="https://app.all-hands.dev/api/automation",
+                api_key="k",
+                transport=transport,
+            ).dispatch("auto-1")
+
+        self.assertEqual(result["id"], "run-2")
+        self.assertEqual(result["status"], "PENDING")
+        self.assertEqual(len(seen), 2)
+
+    def test_exhausting_the_budget_names_the_service_reason(self):
+        def transport(request, timeout):
+            return 200, json.dumps(
+                {
+                    "id": "run-1",
+                    "status": "SKIPPED",
+                    "status_detail": {"kind": "slot_closing", "detail": "Previous run still closing.", "transient": True},
+                }
+            ).encode()
+
+        with mock.patch.object(controller, "DISPATCH_RETRY_DELAY_SECONDS", 0):
+            with self.assertRaises(controller.ControllerError) as caught:
+                controller.ApiClient(
+                    api_base="https://app.all-hands.dev/api/automation",
+                    api_key="k",
+                    transport=transport,
+                ).dispatch("auto-1")
+
+        message = str(caught.exception)
+        self.assertIn("slot_closing", message)
+        self.assertIn("Previous run still closing.", message)
+
+    def test_an_accepted_dispatch_without_a_run_status_is_not_success(self):
+        """201 means the request was accepted, not that a run exists."""
+        seen = []
+
+        def transport(request, timeout):
+            seen.append(request.full_url)
+            return 201, b"{}"
+
+        with mock.patch.object(controller, "DISPATCH_RETRY_DELAY_SECONDS", 0):
+            with self.assertRaises(controller.ControllerError):
+                controller.ApiClient(
+                    api_base="https://app.all-hands.dev/api/automation",
+                    api_key="k",
+                    transport=transport,
+                ).dispatch("auto-1")
+
+        self.assertEqual(len(seen), controller.MAX_DISPATCH_ATTEMPTS)
+
+    def test_a_skip_without_a_status_detail_is_retried_but_never_returned(self):
+        replies = [
+            {"id": "run-1", "status": "SKIPPED"},
+            {"id": "run-2", "status": "SKIPPED"},
+            {"id": "run-3", "status": "PENDING"},
+        ]
+        seen = []
+
+        def transport(request, timeout):
+            seen.append(request.full_url)
+            return 200, json.dumps(replies[len(seen) - 1]).encode()
+
+        with mock.patch.object(controller, "DISPATCH_RETRY_DELAY_SECONDS", 0):
+            result = controller.ApiClient(
+                api_base="https://app.all-hands.dev/api/automation",
+                api_key="k",
+                transport=transport,
+            ).dispatch("auto-1")
+
+        self.assertEqual(result["id"], "run-3")
+        self.assertEqual(len(seen), 3)
+
+    def test_dispatch_gives_up_when_every_successor_is_skipped(self):
+        def transport(request, timeout):
+            return 200, json.dumps({"id": "run-1", "status": "SKIPPED"}).encode()
+
+        with mock.patch.object(controller, "DISPATCH_RETRY_DELAY_SECONDS", 0):
+            with self.assertRaises(controller.ControllerError):
+                controller.ApiClient(
+                    api_base="https://app.all-hands.dev/api/automation",
+                    api_key="k",
+                    transport=transport,
+                ).dispatch("auto-1")
+
+    def test_a_client_error_is_not_retried(self):
+        for status in (400, 401, 403, 404):
+            with self.subTest(status=status):
+                seen = []
+
+                def transport(request, timeout):
+                    seen.append(request.full_url)
+                    return status, json.dumps({"message": "no"}).encode()
+
+                with mock.patch.object(controller, "DISPATCH_RETRY_DELAY_SECONDS", 0):
+                    with self.assertRaises(controller.HttpError) as caught:
+                        controller.ApiClient(
+                            api_base="https://app.all-hands.dev/api/automation",
+                            api_key="k",
+                            transport=transport,
+                        ).dispatch("auto-1")
+
+                self.assertEqual(len(seen), 1)
+                self.assertEqual(caught.exception.status, status)
+                self.assertIn("no", str(caught.exception))
+
+    def test_a_server_error_is_retried_within_the_limit(self):
+        for status in (500, 503):
+            with self.subTest(status=status):
+                seen = []
+
+                def transport(request, timeout):
+                    seen.append(request.full_url)
+                    return status, b"upstream unavailable"
+
+                with mock.patch.object(controller, "DISPATCH_RETRY_DELAY_SECONDS", 0):
+                    with self.assertRaises(controller.HttpError) as caught:
+                        controller.ApiClient(
+                            api_base="https://app.all-hands.dev/api/automation",
+                            api_key="k",
+                            transport=transport,
+                        ).dispatch("auto-1")
+
+                self.assertEqual(len(seen), controller.MAX_DISPATCH_ATTEMPTS)
+                self.assertEqual(caught.exception.status, status)
+
+    def test_a_server_error_that_clears_is_dispatched(self):
+        replies = [(503, b"busy"), (201, json.dumps({"id": "run-2", "status": "PENDING"}).encode())]
+        seen = []
+
+        def transport(request, timeout):
+            seen.append(request.full_url)
+            return replies[len(seen) - 1]
+
+        with mock.patch.object(controller, "DISPATCH_RETRY_DELAY_SECONDS", 0):
+            result = controller.ApiClient(
+                api_base="https://app.all-hands.dev/api/automation",
+                api_key="k",
+                transport=transport,
+            ).dispatch("auto-1")
+
+        self.assertEqual(result["id"], "run-2")
+        self.assertEqual(len(seen), 2)
+
+    def test_a_transport_failure_is_retried_within_the_limit(self):
+        seen = []
+
+        def transport(request, timeout):
+            seen.append(request.full_url)
+            raise urllib.error.URLError("name resolution failed")
+
+        with mock.patch.object(controller, "DISPATCH_RETRY_DELAY_SECONDS", 0):
+            with self.assertRaises(controller.TransportError):
+                controller.ApiClient(
+                    api_base="https://app.all-hands.dev/api/automation",
+                    api_key="k",
+                    transport=transport,
+                ).dispatch("auto-1")
+
+        self.assertEqual(len(seen), controller.MAX_DISPATCH_ATTEMPTS)
+
+    def test_a_transport_failure_that_clears_is_dispatched(self):
+        seen = []
+
+        def transport(request, timeout):
+            seen.append(request.full_url)
+            if len(seen) == 1:
+                raise TimeoutError("timed out")
+            return 201, json.dumps({"id": "run-3", "status": "RUNNING"}).encode()
+
+        with mock.patch.object(controller, "DISPATCH_RETRY_DELAY_SECONDS", 0):
+            result = controller.ApiClient(
+                api_base="https://app.all-hands.dev/api/automation",
+                api_key="k",
+                transport=transport,
+            ).dispatch("auto-1")
+
+        self.assertEqual(result["id"], "run-3")
+        self.assertEqual(result["status"], "RUNNING")
+        self.assertEqual(len(seen), 2)
+
+    def test_a_running_run_confirms_the_dispatch(self):
+        transport = RecordingTransport(
+            {("POST", "/dispatch"): (201, {"id": "run-4", "status": "RUNNING"})}
+        )
+        result = controller.ApiClient(
+            api_base="https://app.all-hands.dev/api/automation",
+            api_key="k",
+            transport=transport,
+        ).dispatch("auto-1")
+        self.assertEqual(result["status"], "RUNNING")
+        self.assertEqual(len(transport.calls), 1)
 
     def test_requests_use_bearer_authentication(self):
         seen = {}
