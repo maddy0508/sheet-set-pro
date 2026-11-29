@@ -61,8 +61,18 @@ success. The service says why it refused in `status_detail`:
 | `transient = false` | stop, naming the kind; the service has said retrying will not help |
 | `transient = true`, or no detail | retry, up to `MAX_DISPATCH_ATTEMPTS` (3), then raise naming the last reason |
 
-A transport failure or a 5xx is retried under the same bound. Nothing polls: each
-attempt is a single request, and the chain either hands over or stops.
+The request itself can fail before any of that, and the two kinds are not alike:
+
+| Failure | Error | Controller |
+| --- | --- | --- |
+| DNS, TCP, TLS, timeout | `TransportError` | retry — the service decided nothing |
+| HTTP 5xx | `HttpError(status)` | retry — the service failed, it may clear |
+| HTTP 4xx | `HttpError(status)` | stop at once — the request is wrong or not allowed, and the answer will not change |
+
+`HttpError` keeps `status` and `detail`, and the error raised when the budget runs out is
+the same type carrying the same status, so the reason survives to the run's callback.
+
+Nothing polls: each attempt is a single request, and the chain either hands over or stops.
 
 Stopping is the default: the loop continues only on `OUTCOME: progress` with a
 verified pushed commit. `blocked`, `complete`, an unverifiable report, or an

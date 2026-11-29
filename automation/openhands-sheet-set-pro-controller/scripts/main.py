@@ -90,6 +90,31 @@ class ControllerError(RuntimeError):
     """A failure the operator must know about. Message text is already redacted."""
 
 
+class TransportError(ControllerError):
+    """The request never reached the service: DNS, TCP, TLS or a timeout.
+
+    The service decided nothing, so the same request may be sent again.
+    """
+
+
+class HttpError(ControllerError):
+    """The service answered with a status outside 2xx.
+
+    `status` and `detail` are kept so a caller can tell a 4xx (the request is wrong or not
+    allowed, and the service will answer the same way however often it is asked) from a 5xx
+    (the service failed, and the request may succeed later).
+    """
+
+    def __init__(self, message: str, status: int, detail: str = "") -> None:
+        super().__init__(message)
+        self.status = status
+        self.detail = detail
+
+    @property
+    def retryable(self) -> bool:
+        return self.status >= 500
+
+
 class ReportError(ControllerError):
     """The agent's result report is missing, malformed, or not credible."""
 
@@ -372,14 +397,18 @@ class ApiClient:
         request = urllib.request.Request(url, data=body, headers=headers, method=method)
         try:
             status, raw = self.transport(request, self.timeout)
-        except Exception as exc:  # network, DNS, TLS
-            raise ControllerError(
-                f"{method} {url.split('?')[0]} failed: {type(exc).__name__}"
+        except Exception as exc:  # network, DNS, TLS, timeout
+            raise TransportError(
+                f"{method} {url.split('?')[0]} failed: {type(exc).__name__}: {exc}"
             ) from None
 
         if not 200 <= status < 300:
             detail = redact(str(_decode(raw)), self.secrets)[:300]
-            raise ControllerError(f"{method} {url.split('?')[0]} returned {status}: {detail}")
+            raise HttpError(
+                f"{method} {url.split('?')[0]} returned {status}: {detail}",
+                status=status,
+                detail=detail,
+            )
         return _decode(raw)
 
     def list_runs(self, automation_id: str, limit: int = 20) -> list[dict[str, Any]]:
@@ -398,18 +427,30 @@ class ApiClient:
 
     def dispatch(self, automation_id: str) -> dict[str, Any]:
         path = f"/{urllib.parse.quote(automation_id, safe='')}/dispatch"
-        last_reason = ""
+        last: ControllerError | None = None
         for attempt in range(1, MAX_DISPATCH_ATTEMPTS + 1):
             try:
                 result = self.request("POST", path, {})
-            except ControllerError as exc:
-                # A transport failure or a 5xx is worth another attempt.
-                last_reason = str(exc)
+            except TransportError as exc:
+                # Nothing reached the service, so the request is still worth sending.
+                last = exc
                 LOG.error(
-                    "Dispatch attempt %s/%s failed: %s",
+                    "Dispatch attempt %s/%s could not reach the service: %s",
                     attempt,
                     MAX_DISPATCH_ATTEMPTS,
                     exc,
+                )
+            except HttpError as exc:
+                # A 5xx may clear; a 4xx will answer the same way however often it is sent.
+                if not exc.retryable:
+                    raise
+                last = exc
+                LOG.error(
+                    "Dispatch attempt %s/%s returned %s: %s",
+                    attempt,
+                    MAX_DISPATCH_ATTEMPTS,
+                    exc.status,
+                    exc.detail,
                 )
             else:
                 payload = result if isinstance(result, dict) else {}
@@ -433,22 +474,27 @@ class ApiClient:
                         f"the service refused to start a run ({refusal.describe()}). It is marked "
                         "non-transient, so the dispatch is not retried."
                     )
-                last_reason = refusal.describe() or (
-                    f"the service did not confirm a started run (status {status or 'missing'})"
+                last = ControllerError(
+                    refusal.describe()
+                    or f"the service did not confirm a started run (status {status or 'missing'})"
                 )
                 LOG.warning(
                     "Dispatch attempt %s/%s was not started: %s",
                     attempt,
                     MAX_DISPATCH_ATTEMPTS,
-                    last_reason,
+                    last,
                 )
             if attempt < MAX_DISPATCH_ATTEMPTS:
                 time.sleep(DISPATCH_RETRY_DELAY_SECONDS)
-        raise ControllerError(
-            f"Unable to dispatch the next run after {MAX_DISPATCH_ATTEMPTS} attempts: {last_reason}"
-            if last_reason
-            else "Unable to dispatch the next run"
-        )
+        if last is None:
+            raise ControllerError("Unable to dispatch the next run")
+        message = f"Unable to dispatch the next run after {MAX_DISPATCH_ATTEMPTS} attempts: {last}"
+        # Keep the status and the service's detail: the operator reads this to decide what to do.
+        if isinstance(last, HttpError):
+            raise HttpError(message, status=last.status, detail=last.detail)
+        if isinstance(last, TransportError):
+            raise TransportError(message)
+        raise ControllerError(message)
 
 
 @dataclass(frozen=True)
