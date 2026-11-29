@@ -105,8 +105,11 @@ export type Measurement = {
   createdAt: string;
 };
 
-export type CatalogueProfile = {
-  id: Id;
+/**
+ * Everything a calculation needs from a roofing product, plus the evidence that the numbers came
+ * from the manufacturer rather than from an estimate. The application never supplies a value here.
+ */
+export type CatalogueSpecification = {
   manufacturer: string;
   name: string;
   material: string;
@@ -120,11 +123,36 @@ export type CatalogueProfile = {
   sheetPriceCentsPerM: number | null;
   fixingPerSheet: number | null;
   flashingGirthMm: number | null;
+  /** Derived from the specification and the evidence; never set by hand. */
   verificationState: 'PLACEHOLDER' | 'PARTIAL' | 'VERIFIED';
   priceBasis: 'SYNTHETIC' | 'ENTERED';
+  /** A synthetic record can never be verified: it is demonstration data, not a manufacturer fact. */
+  sourceType: SourceType;
   sourceNote: string;
-  revision: string;
+  /** Manufacturer document the specification was read from, and its own revision. */
+  sourceDocument: string;
+  sourceRevision: string;
+  /** Set only by an explicit operator verification. Cleared when the specification changes. */
+  verifiedAt: string | null;
+  verifiedBy: string;
   effectiveFrom: string;
+};
+
+export type CatalogueProfile = CatalogueSpecification & {
+  id: Id;
+  revision: string;
+  /** Archived products stay on record and keep their history, but cannot be chosen for new work. */
+  archivedAt: string | null;
+};
+
+/** A specification that has been replaced. Kept verbatim so a calculation can be traced back to it. */
+export type CatalogueRevision = {
+  id: Id;
+  profileId: Id;
+  revision: string;
+  supersededAt: string;
+  supersededByRevision: string;
+  spec: CatalogueSpecification;
 };
 
 export type DocLine = {
@@ -182,7 +210,7 @@ export type DocumentSnapshot = {
   }[];
   totals: { subtotalCents: number; gstCents: number; totalCents: number; gstApplied: boolean; gstRateBp: number };
   notes: string[];
-  provenance: { catalogueVerified: boolean; recordType: SourceType };
+  provenance: { catalogueVerified: boolean; catalogueRevision: string | null; recordType: SourceType };
   fingerprint: string;
 };
 
@@ -261,6 +289,9 @@ export type CalcSnapshot = {
   isAuthoritative: boolean;
   /** The accepted geometry this calculation was made from, when the job has one. */
   geometryRevisionId?: string | null;
+  /** The product and its catalogue revision this calculation priced against. */
+  profileId?: string | null;
+  catalogueRevision?: string | null;
 };
 
 export type ActivityEvent = {
@@ -315,5 +346,6 @@ export type AppState = {
   snapshots: CalcSnapshot[];
   supplierExports: SupplierExport[];
   geometryRevisions: GeometryRevision[];
+  catalogueRevisions: CatalogueRevision[];
   activity: ActivityEvent[];
 };

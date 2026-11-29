@@ -1,8 +1,23 @@
 import { createClient } from '@supabase/supabase-js';
 import { describe, expect, it } from 'vitest';
-import type { Allocation, AppState, Customer, Evidence, Invoice, Job, Measurement, Payment, Plane, Quote } from './types';
+import type {
+  Allocation,
+  AppState,
+  CalcSnapshot,
+  CatalogueProfile,
+  CatalogueRevision,
+  Customer,
+  Evidence,
+  Invoice,
+  Job,
+  Measurement,
+  Payment,
+  Plane,
+  Quote,
+} from './types';
 import { captureInvoiceSnapshot } from '@/lib/document';
 import { buildRevision } from '@/domain/geometryRevision';
+import { specificationOf } from '@/domain/catalogue';
 import { divideOutline } from '@/domain/roofPlanes';
 import { claimWorkspace, fetchWorkspaceStatus, loadWorkspace, persistStateChange } from './remote';
 
@@ -541,6 +556,84 @@ run('persistence over the real API', () => {
     expect(after.customers.some((row) => row.id === customerWithJobs!.id)).toBe(true);
     expect(after.jobs.find((row) => row.id === updatedJob.id)?.notes).toBe(updatedJob.notes);
     expect(stateFingerprint(after)).toBe(beforeFingerprint);
+  });
+
+  it('keeps a verified product, its earlier revision and the calculation that used it', async () => {
+    const state = await loadWorkspace();
+    const seeded = state.catalogue.find((profile) => profile.id === 'cat-syn-1');
+    expect(seeded?.sourceType).toBe('SYNTHETIC');
+    expect(seeded?.archivedAt).toBeNull();
+    expect(seeded?.verifiedAt).toBeNull();
+
+    const verifiedProfile: CatalogueProfile = {
+      ...seeded!,
+      id: 'f0f0f0f0-1111-4111-8111-000000000001',
+      manufacturer: 'Integration Example Roofing',
+      name: 'Integration Corrugated 0.42',
+      verificationState: 'VERIFIED',
+      priceBasis: 'ENTERED',
+      sourceType: 'REAL',
+      sourceDocument: 'Integration installation manual',
+      sourceRevision: 'Rev 4',
+      verifiedAt: stamp,
+      verifiedBy: 'Integration operator',
+      revision: '2',
+    };
+
+    const supersededRevision: CatalogueRevision = {
+      id: 'f0f0f0f0-2222-4111-8111-000000000001',
+      profileId: verifiedProfile.id,
+      revision: '1',
+      supersededAt: stamp,
+      supersededByRevision: '2',
+      spec: { ...specificationOf(verifiedProfile), effectiveCoverMm: 760 },
+    };
+
+    const snapshot: CalcSnapshot = {
+      id: 'f0f0f0f0-3333-4111-8111-000000000001',
+      jobId: job.id,
+      createdAt: stamp,
+      inputFingerprint: 'catalogue-in',
+      outputFingerprint: 'catalogue-out',
+      engineVersion: 'test',
+      totalSheets: 4,
+      totalSheetLengthMm: 14_400,
+      areaMm2: 43_200_000,
+      blockingIssues: 0,
+      executedIn: 'client',
+      isAuthoritative: true,
+      profileId: verifiedProfile.id,
+      catalogueRevision: '2',
+    };
+
+    const written: AppState = {
+      ...state,
+      catalogue: [...state.catalogue, verifiedProfile],
+      catalogueRevisions: [supersededRevision],
+      snapshots: [snapshot, ...state.snapshots],
+    };
+    await persistStateChange(state, written);
+
+    const reloaded = await loadWorkspace();
+    const stored = reloaded.catalogue.find((profile) => profile.id === verifiedProfile.id);
+    expect(stored?.verificationState).toBe('VERIFIED');
+    expect(stored?.sourceDocument).toBe('Integration installation manual');
+    expect(stored?.verifiedBy).toBe('Integration operator');
+    expect(reloaded.catalogueRevisions).toHaveLength(1);
+    expect(reloaded.catalogueRevisions[0].spec.effectiveCoverMm).toBe(760);
+    expect(reloaded.snapshots.find((row) => row.id === snapshot.id)?.catalogueRevision).toBe('2');
+
+    // A client that tries to rewrite stored history is ignored: the row stays as it was.
+    const tampered: AppState = {
+      ...reloaded,
+      catalogueRevisions: reloaded.catalogueRevisions.map((revision) => ({
+        ...revision,
+        spec: { ...revision.spec, effectiveCoverMm: 9999 },
+      })),
+    };
+    await persistStateChange(reloaded, tampered);
+    const afterTamper = await loadWorkspace();
+    expect(afterTamper.catalogueRevisions[0].spec.effectiveCoverMm).toBe(760);
   });
 
   it('refuses anonymous access to the same tables', async () => {

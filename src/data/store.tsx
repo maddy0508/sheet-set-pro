@@ -33,6 +33,18 @@ import {
   writeCache,
 } from './offline';
 import type { SavePayload } from './offline';
+import {
+  CatalogueError,
+  applyCatalogueEdit,
+  archiveProfile,
+  catalogueReferences,
+  deriveVerificationState,
+  isOrderGrade,
+  revokeVerification,
+  specificationOf,
+  stampCatalogueRevision,
+  verifyProfile,
+} from '@/domain/catalogue';
 import { computeTotals } from '@/domain/pricing';
 import { checkAllocation, checkInvoiceVoid, checkPaymentAmount, decideGst } from '@/domain/commercial';
 import { fingerprint, formatAreaM2 } from '@/domain/units';
@@ -136,7 +148,10 @@ export type Actions = {
     },
   ) => void;
   deactivateMeasurement: (id: string) => void;
-  saveProfile: (profile: CatalogueProfile) => void;
+  saveProfile: (profile: CatalogueProfile) => { ok: boolean; message?: string };
+  verifyCatalogueProfile: (profileId: string, input: { verifiedBy: string }) => { ok: boolean; message?: string };
+  revokeCatalogueVerification: (profileId: string) => void;
+  setCatalogueArchived: (profileId: string, archived: boolean) => void;
   saveEstimate: (jobId: string, lines: DocLine[], marginBp: number, labourCents: number) => Estimate;
   issueQuote: (jobId: string, estimateId: string, validUntil: string | null) => { ok: boolean; message?: string };
   setQuoteStatus: (quoteId: string, status: Quote['status']) => void;
@@ -177,9 +192,24 @@ export type Actions = {
 };
 
 /** Provenance is captured with the document, so it must reflect the job's own profile. */
+function profileFor(state: AppState, job: Job): CatalogueProfile | undefined {
+  return state.catalogue.find((candidate) => candidate.id === job.profileId);
+}
+
 function isCatalogueVerified(state: AppState, job: Job): boolean {
-  const profile = state.catalogue.find((candidate) => candidate.id === job.profileId);
-  return profile?.verificationState === 'VERIFIED';
+  const profile = profileFor(state, job);
+  return profile ? isOrderGrade(profile) : false;
+}
+
+function catalogueRevisionFor(state: AppState, job: Job): string | null {
+  return profileFor(state, job)?.revision ?? null;
+}
+
+/** A new job starts on the best product the business already has on file. */
+function defaultProfileId(state: AppState): string | null {
+  const usable = state.catalogue.filter((profile) => profile.archivedAt === null);
+  const verified = usable.find((profile) => isOrderGrade(profile));
+  return (verified ?? usable[0])?.id ?? null;
 }
 
 export type SyncState = {
@@ -213,6 +243,7 @@ function emptyState(): AppState {
     ...base,
     company: { ...base.company, id: '' },
     catalogue: [],
+    catalogueRevisions: [],
     activity: [],
   };
 }
@@ -603,7 +634,7 @@ export function AppStoreProvider({ children }: { children: ReactNode }) {
           status: (input.status ?? existing?.status ?? 'draft') as Job['status'],
           notes: input.notes ?? existing?.notes ?? '',
           sourceType: (input.sourceType ?? existing?.sourceType ?? 'REAL') as SourceType,
-          profileId: input.profileId ?? existing?.profileId ?? stateRef.current.catalogue[0]?.id ?? null,
+          profileId: input.profileId ?? existing?.profileId ?? defaultProfileId(stateRef.current),
           crsEpsg: input.crsEpsg ?? existing?.crsEpsg ?? null,
           operatorApproved: input.operatorApproved ?? existing?.operatorApproved ?? false,
           colour: input.colour ?? existing?.colour ?? null,
@@ -715,14 +746,119 @@ export function AppStoreProvider({ children }: { children: ReactNode }) {
           ),
         })),
 
-      saveProfile: (profile) =>
+      saveProfile: (profile) => {
+        const current = stateRef.current;
+        const existing = current.catalogue.find((candidate) => candidate.id === profile.id);
+
+        if (!existing) {
+          const created: CatalogueProfile = {
+            ...profile,
+            revision: profile.revision || '1',
+            archivedAt: null,
+            verificationState: deriveVerificationState(profile),
+          };
+          commit((prev) => ({
+            ...prev,
+            catalogue: [...prev.catalogue, created],
+            activity: withActivity(
+              prev,
+              'catalogue.created',
+              'catalogue',
+              created.id,
+              `${created.name} added as an unverified record.`,
+            ),
+          }));
+          return { ok: true };
+        }
+
+        const references = catalogueReferences(existing.id, current);
+        const isReferenced = references.jobs.length > 0 || references.calculations.length > 0;
+        const changes = specificationOf(profile);
+        try {
+          const { profile: saved, superseded } = applyCatalogueEdit(existing, changes, {
+            now: nowIso(),
+            isReferenced,
+            makeRevisionId: uid,
+          });
+          if (saved === existing) return { ok: true };
+          commit((prev) => ({
+            ...prev,
+            catalogue: prev.catalogue.map((candidate) => (candidate.id === saved.id ? saved : candidate)),
+            catalogueRevisions: superseded ? [...prev.catalogueRevisions, superseded] : prev.catalogueRevisions,
+            activity: withActivity(
+              prev,
+              superseded ? 'catalogue.revised' : 'catalogue.updated',
+              'catalogue',
+              saved.id,
+              superseded
+                ? `${saved.name}: revision ${superseded.revision} kept, revision ${saved.revision} saved and awaiting verification.`
+                : `${saved.name} updated.`,
+            ),
+          }));
+          return { ok: true };
+        } catch (error) {
+          if (error instanceof CatalogueError) return { ok: false, message: error.message };
+          throw error;
+        }
+      },
+
+      verifyCatalogueProfile: (profileId, input) => {
+        const current = stateRef.current;
+        const existing = current.catalogue.find((candidate) => candidate.id === profileId);
+        if (!existing) return { ok: false, message: 'That product is no longer in the catalogue.' };
+        let verified: CatalogueProfile;
+        try {
+          verified = verifyProfile(existing, { verifiedAt: nowIso(), verifiedBy: input.verifiedBy });
+        } catch (error) {
+          if (error instanceof CatalogueError) return { ok: false, message: error.message };
+          throw error;
+        }
         commit((prev) => ({
           ...prev,
-          catalogue: prev.catalogue.some((p) => p.id === profile.id)
-            ? prev.catalogue.map((p) => (p.id === profile.id ? profile : p))
-            : [...prev.catalogue, profile],
-          activity: withActivity(prev, 'catalogue.updated', 'catalogue', profile.id, profile.name),
-        })),
+          catalogue: prev.catalogue.map((candidate) => (candidate.id === verified.id ? verified : candidate)),
+          activity: withActivity(
+            prev,
+            'catalogue.verified',
+            'catalogue',
+            verified.id,
+            `${verified.name} revision ${verified.revision} verified against “${verified.sourceDocument}” by ${verified.verifiedBy}.`,
+          ),
+        }));
+        return { ok: true };
+      },
+
+      revokeCatalogueVerification: (profileId) => {
+        commit((prev) => ({
+          ...prev,
+          catalogue: prev.catalogue.map((candidate) =>
+            candidate.id === profileId ? revokeVerification(candidate) : candidate,
+          ),
+          activity: withActivity(
+            prev,
+            'catalogue.verification.withdrawn',
+            'catalogue',
+            profileId,
+            'Verification withdrawn; the record stays on file.',
+          ),
+        }));
+      },
+
+      setCatalogueArchived: (profileId, archived) => {
+        const at = archived ? nowIso() : null;
+        commit((prev) => ({
+          ...prev,
+          catalogue: prev.catalogue.map((candidate) =>
+            candidate.id === profileId ? archiveProfile(candidate, at) : candidate,
+          ),
+          activity: withActivity(
+            prev,
+            archived ? 'catalogue.archived' : 'catalogue.restored',
+            'catalogue',
+            profileId,
+            archived ? 'Product archived; it can no longer be chosen for new work.' : 'Product restored.',
+          ),
+        }));
+      },
 
       saveEstimate: (jobId, lines, marginBp, labourCents) => {
         const company = stateRef.current.company;
@@ -795,6 +931,7 @@ export function AppStoreProvider({ children }: { children: ReactNode }) {
             customer: prev.customers.find((c) => c.id === job.customerId),
             company: prev.company,
             catalogueVerified: isCatalogueVerified(prev, job),
+            catalogueRevision: catalogueRevisionFor(prev, job),
           });
           const quote: Quote = { ...draft, snapshot, fingerprint: snapshot.fingerprint };
           return {
@@ -882,6 +1019,7 @@ export function AppStoreProvider({ children }: { children: ReactNode }) {
             customer: prev.customers.find((c) => c.id === job.customerId),
             company: prev.company,
             catalogueVerified: isCatalogueVerified(prev, job),
+            catalogueRevision: catalogueRevisionFor(prev, job),
           });
           const issued: Invoice = { ...drafted, snapshot, fingerprint: snapshot.fingerprint };
           return {
@@ -960,7 +1098,15 @@ export function AppStoreProvider({ children }: { children: ReactNode }) {
         commit((prev) => ({
           ...prev,
           snapshots: [
-            { ...stampGeometryRevision(snapshot, prev.geometryRevisions), id: uid(), createdAt: nowIso() },
+            {
+              ...stampCatalogueRevision(
+                stampGeometryRevision(snapshot, prev.geometryRevisions),
+                prev.jobs,
+                prev.catalogue,
+              ),
+              id: uid(),
+              createdAt: nowIso(),
+            },
             ...prev.snapshots,
           ].slice(0, 200),
         })),
@@ -1212,7 +1358,7 @@ export function AppStoreProvider({ children }: { children: ReactNode }) {
                 status: 'measured',
                 notes: 'SYNTHETIC demonstration job. Not a real customer or roof.',
                 sourceType: 'SYNTHETIC',
-                profileId: prev.catalogue[0]?.id ?? null,
+                profileId: defaultProfileId(prev),
                 crsEpsg: 7855,
                 operatorApproved: false,
                 colour: 'Monument (SYNTHETIC)',

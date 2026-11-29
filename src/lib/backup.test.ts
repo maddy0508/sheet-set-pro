@@ -112,6 +112,6 @@ describe('workspace backup', () => {
 
   it('describes what a backup holds', () => {
     const backup = createBackup(workspace());
-    expect(summariseBackup(backup)).toBe('1 customer · 2 catalogue · 1 job · 1 activity event');
+    expect(summariseBackup(backup)).toBe('1 customer · 4 catalogue · 1 job · 1 activity event');
   });
 });

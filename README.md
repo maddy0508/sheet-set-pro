@@ -30,6 +30,7 @@ npm run typecheck
 | Measurement | Evidence records, measurements, supersede-not-overwrite, grade gates |
 | Validation | Blocking and warning checks incl. overlap, pitch range, minimum pitch |
 | Sheet layout | Courses from effective cover width, splitting against maximum length |
+| Product catalogue | Specifications with source evidence, verification, revisions, retrieval by state and the jobs and calculations that use them |
 | Materials | BOM grouped by cut length, flashing runs, fastener rule, CSV export when qualified |
 | Commercial | Estimate revisions with margin, quote issue and preview, acceptance, PDF download |
 | Documents | Quote and invoice PDFs with the business block, GST treatment, provenance notes and a content fingerprint |
@@ -129,6 +130,41 @@ cyan accent. No other palette is substituted.
 Payroll, rostering, crew management, customer portal, multi-tenant SaaS, general ledger, bank
 reconciliation, BAS lodgement, structural engineering, and machine/manufacturing integration.
 Aerial imagery, AI recognition, LiDAR and AR are deferred until licensing and hardware access exist.
+
+## Product catalogue and verification
+
+Every quantity and price the application produces is derived from a product specification, so the
+catalogue is where the business's own data enters the system. Nothing is bundled with the build:
+this repository ships synthetic records that are labelled as such and can never be verified.
+
+- **A record holds** the manufacturer, product and profile name, material, base metal thickness,
+  coating, effective cover width, minimum pitch, maximum sheet length, both laps, the fixing
+  rule, the sheet rate and the flashing girth, plus an effective date.
+- **Verification is an explicit operator act.** It records the source document, that document's own
+  revision, who checked it and when. A record with a value missing, or with evidence missing,
+  cannot be verified — the screen names exactly what is missing.
+- **The state is derived, never typed.** `PLACEHOLDER` means nothing has been entered yet (this
+  includes every synthetic record), `PARTIAL` means values are present but the evidence is not
+  complete, `VERIFIED` means all of it is present and signed. Editing any value withdraws the
+  verification, because the numbers that were checked are no longer in the record.
+- **Revisions are kept.** Changing a specification that has been verified, or that a job or
+  calculation already points at, writes the previous specification to `catalogue_revisions` and
+  moves the product to the next revision. Stored revisions can be read and inserted, never
+  rewritten or deleted — the database refuses both, and `save_workspace` inserts them without an
+  update path.
+- **Traceability runs both ways.** A calculation snapshot records the product and the revision it
+  priced against, a quote or invoice snapshot records the revision it was issued against, and the
+  catalogue shows the jobs, the calculations and the earlier revisions that reference a product.
+- **Archive instead of deleting.** An archived product keeps its history and stays visible under
+  its own filter, but is no longer offered on a new job and can never reach order grade.
+- **Order-grade eligibility** is one function: everything present, every piece of evidence present,
+  record type real, not archived. The catalogue, the job screen and the document screens all read
+  that same answer, and the blocked reason is stated in words rather than shown as a lock icon.
+
+Tests: `src/domain/catalogue.test.ts` (rules), `src/pages/catalogue/*.test.tsx` (what the operator
+sees), `src/data/cataloguePersistence.test.ts` (row mapping and the collection order),
+`supabase/tests/catalogue_verification_test.sql` (constraints, immutability, RLS) and the API
+integration suite (a product, its revision and a calculation, over the real stack).
 
 ## Roof outline and geometry revisions
 

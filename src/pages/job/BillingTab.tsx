@@ -1,5 +1,6 @@
 import { useMemo, useState } from 'react';
 import { useStore } from '@/data/store';
+import { isOrderGrade } from '@/domain/catalogue';
 import { formatCents } from '@/domain/units';
 import { Badge, Card, EmptyState, Field, Modal, Notice, SelectInput, Stat, TextInput, UnitInput } from '@/ui';
 import { IconAlert, IconCash, IconCheck, IconDoc } from '@/ui/icons';
@@ -70,7 +71,7 @@ export function BillingTab({ job, profile }: JobTabProps) {
         job,
         customer,
         company,
-        catalogueVerified: profile?.verificationState === 'VERIFIED',
+        catalogueVerified: profile ? isOrderGrade(profile) : false,
         balanceCents: balanceOf(previewInvoice),
       })
     : null;
@@ -88,7 +89,7 @@ export function BillingTab({ job, profile }: JobTabProps) {
         job,
         customer,
         company,
-        catalogueVerified: profile?.verificationState === 'VERIFIED',
+        catalogueVerified: profile ? isOrderGrade(profile) : false,
         balanceCents,
       }),
     )

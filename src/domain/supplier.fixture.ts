@@ -20,9 +20,15 @@ export const VERIFIED_PROFILE: CatalogueProfile = {
   flashingGirthMm: 250,
   verificationState: 'VERIFIED',
   priceBasis: 'ENTERED',
+  sourceType: 'TEST',
   sourceNote: 'Supplier published data sheet, revision 4',
+  sourceDocument: 'Test data sheet',
+  sourceRevision: '4',
+  verifiedAt: '2026-09-02T00:00:00.000Z',
+  verifiedBy: 'Test operator',
   revision: '4',
   effectiveFrom: '2026-09-01',
+  archivedAt: null,
 };
 
 export const BOM: BomResult = {
