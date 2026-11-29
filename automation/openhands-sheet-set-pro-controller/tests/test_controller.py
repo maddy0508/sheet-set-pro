@@ -19,6 +19,7 @@ import unittest
 import urllib.request
 from contextlib import redirect_stderr
 from pathlib import Path
+from unittest import mock
 
 CONTROLLER_ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(CONTROLLER_ROOT / "scripts"))
@@ -976,3 +977,42 @@ class FakeSdkSessionTests(unittest.TestCase):
                 else:
                     sys.modules[name] = module
         self.assertIn("did not finish", str(caught.exception))
+
+
+class SdkProbeTests(unittest.TestCase):
+    """The availability probe must answer, not raise, when the SDK is absent.
+
+    Regression: `find_spec("openhands.sdk")` imports the parent package and
+    raises ModuleNotFoundError when `openhands` is not installed. The first live
+    run died there, before the re-exec into .venv, and reported
+    "ModuleNotFoundError: No module named 'openhands'" instead of starting.
+    """
+
+    def test_availability_is_false_when_the_package_is_absent(self):
+        try:
+            import openhands.sdk  # noqa: F401
+        except ImportError:
+            pass
+        else:
+            self.skipTest("the OpenHands SDK is installed in this interpreter")
+        self.assertFalse(controller.sdk_available())
+
+    def test_availability_answers_false_when_the_probe_raises(self):
+        with mock.patch.object(
+            controller.importlib.util,
+            "find_spec",
+            side_effect=ModuleNotFoundError("No module named 'openhands'"),
+        ):
+            self.assertFalse(controller.sdk_available())
+
+    def test_availability_still_reports_an_installed_sdk(self):
+        with mock.patch.object(controller.importlib.util, "find_spec", return_value=object()):
+            self.assertTrue(controller.sdk_available())
+
+    def test_missing_run_local_environment_is_a_clear_error(self):
+        with mock.patch.object(controller, "sdk_available", return_value=False), mock.patch.object(
+            controller, "plugin_root", return_value=Path("/nonexistent-plugin-root")
+        ):
+            with self.assertRaises(controller.ControllerError) as caught:
+                controller.ensure_sdk_runtime()
+        self.assertIn("setup.sh", str(caught.exception))

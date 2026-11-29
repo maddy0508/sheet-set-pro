@@ -28,6 +28,7 @@ service source and the SDK, see README):
 
 from __future__ import annotations
 
+import importlib.util
 import json
 import logging
 import os
@@ -731,9 +732,17 @@ def plugin_root() -> Path:
 
 
 def sdk_available() -> bool:
-    import importlib.util
+    """True when the current interpreter can import the OpenHands SDK.
 
-    return importlib.util.find_spec("openhands.sdk") is not None
+    ``find_spec`` on a dotted name imports the parent package and raises
+    ``ModuleNotFoundError`` when it is absent, so a missing SDK has to be
+    answered here rather than propagated: "not installed yet" is the normal
+    state that triggers the re-exec into the run-local virtual environment.
+    """
+    try:
+        return importlib.util.find_spec("openhands.sdk") is not None
+    except (ImportError, ValueError, AttributeError):
+        return False
 
 
 def ensure_sdk_runtime() -> None:
@@ -748,7 +757,16 @@ def ensure_sdk_runtime() -> None:
     venv_python = plugin_root() / ".venv" / "bin" / "python"
     if venv_python.is_file() and os.environ.get("SSP_CONTROLLER_REEXEC") != "1":
         os.environ["SSP_CONTROLLER_REEXEC"] = "1"
-        os.execv(str(venv_python), [str(venv_python), str(Path(__file__).resolve()), *sys.argv[1:]])
+        try:
+            os.execv(
+                str(venv_python),
+                [str(venv_python), str(Path(__file__).resolve()), *sys.argv[1:]],
+            )
+        except OSError as exc:
+            raise ControllerError(
+                "Cannot start the run-local interpreter at .venv: "
+                f"{exc.strerror or type(exc).__name__}"
+            ) from exc
     raise ControllerError(
         "The OpenHands SDK is not importable. Run setup.sh to build .venv first."
     )
