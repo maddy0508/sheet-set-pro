@@ -18,6 +18,7 @@ stale tab or a hand-written request cannot break them.
 | Invoices are never deleted | Trigger rejects every delete |
 | Measurements are superseded, not rewritten | Trigger freezes the value, evidence and grade; `is_active` may go true → false |
 | Evidence is permanent | Trigger rejects edits to the source and deletes |
+| Operator approval names the geometry it covers | Check constraint `jobs_approval_provenance` requires an approval time and an `ssp.geometry-approval/1` fingerprint; an untraceable approval is refused |
 | Payments, allocations, estimates, snapshots and activity are append-only | Triggers reject update and delete |
 | A payment cannot be recorded twice | Unique `(business_id, idempotency_key)` |
 | A synthetic catalogue entry cannot claim verification | Check constraint `catalogue_unverified_source` |
@@ -62,6 +63,7 @@ supabase/migrations/20261126100000_labour_cost.sql
 supabase/migrations/20261127120000_allocation_integrity.sql
 supabase/migrations/20261127121000_document_snapshots.sql
 supabase/migrations/20261127130000_atomic_save.sql
+supabase/migrations/20261127140000_roof_plane_fall.sql
 supabase/migrations/20261129120000_geometry_approval.sql
 ```
 
@@ -106,7 +108,7 @@ report.
 Both suites run against real PostgreSQL, not mocks.
 
 ```bash
-npm run test:db    # policies, isolation, immutability, constraints, commercial integrity, atomic saves
+npm run test:db    # policies, isolation, immutability, constraints, commercial integrity, atomic saves, approval provenance
 npm run test:api   # the browser's own repository module against PostgREST: claim, write, reload, reject
 ```
 

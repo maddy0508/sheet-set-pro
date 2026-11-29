@@ -49,6 +49,10 @@ describe('geometry approval fingerprint', () => {
     expect(geometryApprovalFingerprint([plane({ pitchMicrodeg: 22_500_001 })])).not.toBe(base);
     expect(geometryApprovalFingerprint([plane({ ridgeWidthMm: 3000 })])).not.toBe(base);
   });
+
+  it('is the 16-character lowercase hex the database approval constraint accepts', () => {
+    expect(geometryApprovalFingerprint([plane()])).toMatch(/^[0-9a-f]{16}$/);
+  });
 });
 
 describe('operator approval state', () => {
