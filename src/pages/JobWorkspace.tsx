@@ -61,6 +61,7 @@ export function JobWorkspace() {
   const evidence = useMemo(() => state.evidence.filter((e) => e.jobId === jobId), [state.evidence, jobId]);
   const measurements = useMemo(() => state.measurements.filter((m) => m.jobId === jobId), [state.measurements, jobId]);
   const profile = state.catalogue.find((p) => p.id === job?.profileId) ?? null;
+  const approvedRevision = state.geometryRevisions.find((revision) => revision.id === job?.operatorApprovedRevisionId);
 
   const computation = useMemo(
     () =>
@@ -307,18 +308,45 @@ export function JobWorkspace() {
                 </Card>
 
                 <Card title="Operator approval" subtitle="Required before any order-grade release">
-                  <label style={{ display: 'flex', gap: 9, alignItems: 'flex-start', cursor: 'pointer' }}>
-                    <input
-                      type="checkbox"
-                      checked={job.operatorApproved}
-                      onChange={(e) => actions.updateJob(job.id, { operatorApproved: e.target.checked })}
-                      style={{ width: 15, height: 15, marginTop: 2 }}
-                    />
-                    <span className="small">
-                      I have reviewed this roof revision and accept the measurements.
-                      <span className="faint"> Recorded against {new Date().toLocaleDateString('en-AU')}.</span>
-                    </span>
-                  </label>
+                  {computation.approval.state === 'CURRENT' ? (
+                    <Notice tone="ok" icon={<IconCheck />}>
+                      Approved {new Date(computation.approval.approvedAt).toLocaleString('en-AU')} for{' '}
+                      {approvedRevision ? `roof revision ${approvedRevision.revision}` : 'the current roof geometry'}
+                      {job.operatorApprovedSnapshotId ? (
+                        <>
+                          {' '}and calculation{' '}
+                          <span className="mono">{job.operatorApprovedSnapshotId.slice(0, 8)}</span>
+                        </>
+                      ) : (
+                        <> with no calculation attached, so the order stays blocked until it is calculated</>
+                      )}
+                      . Any change to the roof geometry will make this approval stale.
+                    </Notice>
+                  ) : (
+                    <Notice tone={computation.approval.state === 'STALE' ? 'warn' : 'info'} icon={<IconAlert />}>
+                      {computation.approval.reason}
+                    </Notice>
+                  )}
+                  <div className="row" style={{ gap: 8, marginTop: 12 }}>
+                    <button
+                      type="button"
+                      className="btn btn-primary btn-sm"
+                      onClick={() => actions.approveGeometry(job.id)}
+                      disabled={planes.length === 0}
+                    >
+                      {computation.approval.state === 'CURRENT' ? 'Re-approve this revision' : 'Approve this roof revision'}
+                    </button>
+                    {job.operatorApproved && (
+                      <button type="button" className="btn btn-secondary btn-sm" onClick={() => actions.withdrawApproval(job.id)}>
+                        Withdraw approval
+                      </button>
+                    )}
+                  </div>
+                  {planes.length === 0 && (
+                    <p className="small faint" style={{ marginBottom: 0 }}>
+                      Capture at least one roof plane before approval can be recorded.
+                    </p>
+                  )}
                   <hr className="divider" />
                   <Field label="Job notes">
                     <TextArea

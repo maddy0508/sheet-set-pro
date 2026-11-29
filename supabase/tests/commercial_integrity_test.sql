@@ -199,6 +199,63 @@ select tests.expect_error(
   'invoices_snapshot_is_object'
 );
 
+-- Revision stamps: issued documents keep the geometry they froze ---------------
+update public.invoices
+set geometry_fingerprint = '0123456789abcdef'
+where id = 'a3a3a3a3-0000-4000-8000-000000000003';
+
+select tests.expect_count(
+  'a draft invoice records the roof revision it bills',
+  $q$select 1 from public.invoices where id = 'a3a3a3a3-0000-4000-8000-000000000003' and geometry_fingerprint = '0123456789abcdef'$q$,
+  1
+);
+
+select tests.expect_error(
+  'a revision stamp must be a 16-character hex fingerprint',
+  $q$update public.invoices set geometry_fingerprint = 'not-a-fingerprint' where id = 'a3a3a3a3-0000-4000-8000-000000000003'$q$,
+  'invoices_geometry_fingerprint_format'
+);
+
+select tests.expect_error(
+  'an issued invoice revision stamp cannot be rewritten',
+  $q$update public.invoices set geometry_fingerprint = 'fedcba9876543210' where id = 'a1a1a1a1-0000-4000-8000-000000000001'$q$,
+  'cannot change'
+);
+
+select tests.expect_error(
+  'an issued quote revision stamp cannot be rewritten',
+  $q$update public.quotes set geometry_fingerprint = 'fedcba9876543210' where id = 'e8e8e8e8-0000-4000-8000-000000000008'$q$,
+  'only its acceptance status may change'
+);
+
+-- Supersession: a stale draft is replaced, never rewritten --------------------
+insert into public.invoices (id, business_id, job_id, number, status, lines, totals, gst_rate_bp, issued_at, fingerprint)
+values ('a7a7a7a7-0000-4000-8000-000000000006', '00000000-0000-4000-8000-000000000001', 'd1d1d1d1-0000-4000-8000-000000000001',
+        'INV-1007', 'draft', '[]'::jsonb,
+        '{"subtotalCents":1000,"gstCents":0,"totalCents":1000}'::jsonb, 0, null, '');
+
+select tests.expect_error(
+  'a superseded invoice must name its replacement',
+  $q$update public.invoices set status = 'superseded' where id = 'a7a7a7a7-0000-4000-8000-000000000006'$q$,
+  'invoices_superseded_link'
+);
+
+update public.invoices
+set status = 'superseded', superseded_by_invoice_id = 'a7a7a7a7-0000-4000-8000-000000000006'
+where id = 'a3a3a3a3-0000-4000-8000-000000000003';
+
+select tests.expect_count(
+  'a stale draft can be superseded by a fresh draft',
+  $q$select 1 from public.invoices where id = 'a3a3a3a3-0000-4000-8000-000000000003' and status = 'superseded' and superseded_by_invoice_id = 'a7a7a7a7-0000-4000-8000-000000000006'$q$,
+  1
+);
+
+select tests.expect_error(
+  'a superseded invoice cannot be rewritten',
+  $q$update public.invoices set totals = '{"subtotalCents":1,"gstCents":0,"totalCents":1}'::jsonb where id = 'a3a3a3a3-0000-4000-8000-000000000003'$q$,
+  'was superseded'
+);
+
 -- Legacy documents: issued before snapshots existed, still readable ------------
 select tests.expect_count(
   'an issued document without a snapshot is still a valid row',

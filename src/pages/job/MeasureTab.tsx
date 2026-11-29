@@ -263,7 +263,7 @@ export function MeasureTab({ job, evidence, measurements, computation }: JobTabP
             <Row ok={active.some((m) => m.kind === 'control_dimension')} label="Control dimension identified" />
             <Row ok={computation.verifiedControlDimensions > 0} label="Verified order-grade control dimension" />
             <Row ok={active.every((m) => m.toleranceMm !== null) && active.length > 0} label="Tolerance declared on every measurement" />
-            <Row ok={job.operatorApproved} label="Operator approval recorded" />
+            <Row ok={computation.approval.state === 'CURRENT'} label="Operator approval recorded for this geometry" />
             <Row ok={computation.orderBlockers.length === 0} label="All order-grade conditions met" />
           </div>
           <hr className="divider" />

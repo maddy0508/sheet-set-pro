@@ -45,6 +45,9 @@ run_sql "${DB_NAME}" "${ROOT}/supabase/tests/commercial_integrity_test.sql"
 echo "Running atomic save suite…"
 run_sql "${DB_NAME}" "${ROOT}/supabase/tests/atomic_save_test.sql"
 
+echo "Running approval provenance suite…"
+run_sql "${DB_NAME}" "${ROOT}/supabase/tests/approval_integrity_test.sql"
+
 echo "Running allocation concurrency test…"
 SSP_TEST_DB="${DB_NAME}" bash "${ROOT}/supabase/tests/allocation_concurrency_test.sh"
 

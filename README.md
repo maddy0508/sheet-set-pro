@@ -29,6 +29,7 @@ npm run typecheck
 | Roof capture | Drag to draw planes on a plan view, or enter dimensions; pitch per plane |
 | Measurement | Evidence records, measurements, supersede-not-overwrite, grade gates |
 | Validation | Blocking and warning checks incl. overlap, pitch range, minimum pitch |
+| Operator approval | Recorded against a fingerprint of the roof geometry; any later geometry change makes it stale |
 | Sheet layout | Courses from effective cover width, splitting against maximum length |
 | Product catalogue | Specifications with source evidence, verification, revisions, retrieval by state and the jobs and calculations that use them |
 | Materials | BOM grouped by cut length, flashing runs, fastener rule, CSV export when qualified |
@@ -49,6 +50,18 @@ npm run typecheck
   revisions; superseded measurements are retained.
 - **Provenance is mandatory.** A measurement without an evidence record cannot be order grade, and
   AI-assisted evidence can never be.
+- **Approval covers a revision, not a job.** Operator approval carries the fingerprint of the roof
+  geometry it was given for. Editing a plane afterwards leaves the approval visibly stale until the
+  operator reviews and approves the new revision, and no quote or supplier order can be released
+  against a stale revision. Issued quotes carry the same fingerprint, so a quote whose priced revision
+  no longer matches the roof cannot be accepted, drafted into an invoice, or issued. Invoices copy
+  the quote's fingerprint when drafted and are refused at issue if the roof has changed since, so a
+  stale invoice cannot be sent. A stale draft is superseded rather than edited: the operator drafts
+  a replacement from the current quote, and the old draft stays on record pointing at its
+  replacement. The dashboard attention list flags any issued or accepted quote that
+  needs re-pricing, with a link straight to the job's commercial tab. Re-pricing there carries the
+  quote's line order and quoted unit rates onto the current geometry as a new estimate revision,
+  leaving the original quote on record.
 - **Failures are explicit.** Missing rules produce named codes and excluded lines, never zeros.
 
 ## Storage

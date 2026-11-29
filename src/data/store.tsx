@@ -54,7 +54,6 @@ import {
   acceptRevision,
   buildRevision,
   nextRevisionNumber,
-  acceptedRevision,
   stampGeometryRevision,
   type GeometryProvenance,
   type GeometryRevision,
@@ -65,6 +64,15 @@ import type { AffineTransform } from '@/domain/geo';
 import type { AnalysisResult } from '@/data/aiService';
 import type { OutlinePoint } from '@/domain/outline';
 import type { PlaneDraft } from '@/domain/roofPlanes';
+import {
+  currentInvoiceQuote,
+  geometryApprovalFingerprint,
+  invoiceReleaseBlocker,
+  invoiceSupersedeBlocker,
+  quoteGeometryState,
+  quoteReleaseBlocker,
+  releaseBlocker,
+} from '@/domain/approval';
 import { planRunMm } from '@/domain/roof3d';
 import { captureInvoiceSnapshot, captureQuoteSnapshot } from '@/lib/document';
 import type { EvidenceKind, FlashingKind, MeasurementGrade, SourceType } from '@/domain/types';
@@ -136,6 +144,9 @@ export type Actions = {
   deleteCustomer: (id: string) => void;
   saveJob: (input: Partial<Job> & { customerId: string; title: string }) => Job;
   updateJob: (id: string, patch: Partial<Job>) => void;
+  /** Records operator approval against the current roof geometry. */
+  approveGeometry: (jobId: string) => { ok: boolean; message?: string };
+  withdrawApproval: (jobId: string) => void;
   addPlane: (jobId: string, plane: Omit<Plane, 'id' | 'jobId'>) => void;
   updatePlane: (id: string, patch: Partial<Plane>) => void;
   deletePlane: (id: string) => void;
@@ -168,9 +179,17 @@ export type Actions = {
   revokeCatalogueVerification: (profileId: string) => void;
   setCatalogueArchived: (profileId: string, archived: boolean) => void;
   saveEstimate: (jobId: string, lines: DocLine[], marginBp: number, labourCents: number) => Estimate;
+  /** Saves a new estimate revision from a stale quote's line structure at the current geometry. */
+  repriceQuote: (
+    quoteId: string,
+    lines: DocLine[],
+    marginBp: number,
+  ) => { ok: boolean; estimate?: Estimate; message?: string };
   issueQuote: (jobId: string, estimateId: string, validUntil: string | null) => { ok: boolean; message?: string };
-  setQuoteStatus: (quoteId: string, status: Quote['status']) => void;
-  createInvoice: (jobId: string, quoteId: string | null) => void;
+  setQuoteStatus: (quoteId: string, status: Quote['status']) => { ok: boolean; message?: string };
+  createInvoice: (jobId: string, quoteId: string | null) => { ok: boolean; message?: string };
+  /** Replaces a stale draft with a fresh draft from the current quote, keeping the old one on record. */
+  supersedeInvoice: (invoiceId: string, quoteId?: string | null) => { ok: boolean; message?: string };
   issueInvoice: (invoiceId: string) => { ok: boolean; message?: string };
   voidInvoice: (invoiceId: string, reason: string) => { ok: boolean; message?: string };
   addPayment: (
@@ -226,6 +245,35 @@ function defaultProfileId(state: AppState): string | null {
   const usable = state.catalogue.filter((profile) => profile.archivedAt === null);
   const verified = usable.find((profile) => isOrderGrade(profile));
   return (verified ?? usable[0])?.id ?? null;
+}
+
+function buildEstimate(
+  state: AppState,
+  jobId: string,
+  lines: DocLine[],
+  marginBp: number,
+  labourCents: number,
+): Estimate {
+  const totals = computeTotals(
+    lines.map((line) => ({ qtyMicro: line.qtyMicro, unitPriceCents: line.unitPriceCents })),
+    { gstRateBp: state.company.gstRateBp, gstApplied: state.company.gstRegistered === true },
+  );
+  return {
+    id: uid(),
+    jobId,
+    revision: state.estimates.filter((e) => e.jobId === jobId).length + 1,
+    lines,
+    marginBp,
+    labourCents,
+    totals: {
+      subtotalCents: totals.subtotalCents + labourCents,
+      gstCents: totals.gstCents,
+      totalCents: totals.totalCents + labourCents,
+    },
+    fingerprint: fingerprint({ lines, marginBp, labourCents }),
+    createdAt: nowIso(),
+    updatedAt: nowIso(),
+  };
 }
 
 export type SyncState = {
@@ -591,6 +639,26 @@ export function AppStoreProvider({ children }: { children: ReactNode }) {
       return `${prefix}-${String(max + 1).padStart(4, '0')}`;
     };
 
+    const buildDraftInvoice = (prev: AppState, jobId: string, quote: Quote | null): Invoice => ({
+      id: uid(),
+      jobId,
+      number: nextDocNumber('INV', prev.invoices),
+      quoteId: quote?.id ?? null,
+      status: 'draft',
+      lines: quote?.lines ?? [],
+      totals: quote?.totals ?? { subtotalCents: 0, gstCents: 0, totalCents: 0 },
+      gstRegisteredSnapshot: prev.company.gstRegistered,
+      gstRateBp: prev.company.gstRateBp,
+      issuedAt: null,
+      dueDate: null,
+      voidReason: null,
+      fingerprint: '',
+      geometryFingerprint: quote?.geometryFingerprint ?? null,
+      supersededByInvoiceId: null,
+      snapshot: null,
+      createdAt: nowIso(),
+    });
+
     return {
       updateCompany: (patch) =>
         commit((prev) => ({
@@ -655,9 +723,11 @@ export function AppStoreProvider({ children }: { children: ReactNode }) {
             input.gutterOverhangMm ?? existing?.gutterOverhangMm ?? DEFAULT_GUTTER_OVERHANG_MM,
           crsEpsg: input.crsEpsg ?? existing?.crsEpsg ?? null,
           operatorApproved: input.operatorApproved ?? existing?.operatorApproved ?? false,
+          operatorApprovedAt: input.operatorApprovedAt ?? existing?.operatorApprovedAt ?? null,
+          operatorApprovedFingerprint:
+            input.operatorApprovedFingerprint ?? existing?.operatorApprovedFingerprint ?? null,
           operatorApprovedRevisionId: existing?.operatorApprovedRevisionId ?? null,
           operatorApprovedSnapshotId: existing?.operatorApprovedSnapshotId ?? null,
-          operatorApprovedAt: existing?.operatorApprovedAt ?? null,
           colour: input.colour ?? existing?.colour ?? null,
           requiredBy: input.requiredBy ?? existing?.requiredBy ?? null,
           createdAt: existing?.createdAt ?? nowIso(),
@@ -671,28 +741,56 @@ export function AppStoreProvider({ children }: { children: ReactNode }) {
         return job;
       },
 
-      updateJob: (id, patch) =>
-        commit((prev) => {
-          let note: string | null = null;
-          const jobs = prev.jobs.map((j) => {
-            if (j.id !== id) return j;
-            const next = { ...j, ...patch, updatedAt: nowIso() };
-            if (patch.operatorApproved === undefined || patch.operatorApproved === j.operatorApproved) return next;
-            if (!patch.operatorApproved) return clearApproval(next, nowIso());
-            // An approval names the geometry and the calculation it was given for, taken from the
-            // job as it stands now — never from whatever the caller happened to pass in.
-            const bound = bindApproval({ ...next, operatorApproved: false }, prev, nowIso());
+      updateJob: (id, patch) => {
+        // Approval is a statement about one geometry, so it is only ever set by
+        // approveGeometry, which records the fingerprint, revision and calculation it applied to.
+        const safe = { ...patch };
+        delete safe.operatorApproved;
+        delete safe.operatorApprovedAt;
+        delete safe.operatorApprovedFingerprint;
+        delete safe.operatorApprovedRevisionId;
+        delete safe.operatorApprovedSnapshotId;
+        commit((prev) => ({
+          ...prev,
+          jobs: prev.jobs.map((j) => (j.id === id ? { ...j, ...safe, updatedAt: nowIso() } : j)),
+        }));
+      },
+
+      approveGeometry: (jobId) => {
+        const current = stateRef.current;
+        const job = current.jobs.find((j) => j.id === jobId);
+        if (!job) return { ok: false, message: 'Job not found.' };
+        const planes = current.planes.filter((p) => p.jobId === jobId);
+        if (planes.length === 0) {
+          return { ok: false, message: 'Capture at least one roof plane before recording approval.' };
+        }
+        const at = nowIso();
+        let note = 'Operator approval recorded.';
+        commit((prev) => ({
+          ...prev,
+          jobs: prev.jobs.map((j) => {
+            if (j.id !== jobId) return j;
+            const bound = bindApproval({ ...j, updatedAt: at }, prev, at);
             note = bound.operatorApprovedRevisionId
-              ? `Approved roof revision ${acceptedRevision(prev.geometryRevisions, id)?.revision}${
-                  bound.operatorApprovedSnapshotId ? ` and calculation ${bound.operatorApprovedSnapshotId.slice(0, 8)}` : ''
-                }.`
-              : 'Approved with no accepted roof geometry.';
+              ? `Roof revision ${bound.operatorApprovedRevisionId.slice(0, 8)} approved by the operator (${planes.length} plane${planes.length === 1 ? '' : 's'}).`
+              : 'Approved with no accepted roof geometry: release stays blocked until a revision is accepted.';
             return bound;
-          });
+          }),
+          activity: withActivity(prev, 'job.approval.recorded', 'job', jobId, note),
+        }));
+        return { ok: true };
+      },
+
+      withdrawApproval: (jobId) =>
+        commit((prev) => {
+          const job = prev.jobs.find((j) => j.id === jobId);
+          const detail = job?.operatorApprovedFingerprint
+            ? `Approval withdrawn for roof revision ${job.operatorApprovedFingerprint.slice(0, 12)}.`
+            : 'Operator approval withdrawn.';
           return {
             ...prev,
-            jobs,
-            activity: note ? withActivity(prev, 'job.approved', 'job', id, note) : prev.activity,
+            jobs: prev.jobs.map((j) => (j.id === jobId ? clearApproval(j, nowIso()) : j)),
+            activity: withActivity(prev, 'job.approval.withdrawn', 'job', jobId, detail),
           };
         }),
 
@@ -901,27 +999,7 @@ export function AppStoreProvider({ children }: { children: ReactNode }) {
       },
 
       saveEstimate: (jobId, lines, marginBp, labourCents) => {
-        const company = stateRef.current.company;
-        const totals = computeTotals(
-          lines.map((line) => ({ qtyMicro: line.qtyMicro, unitPriceCents: line.unitPriceCents })),
-          { gstRateBp: company.gstRateBp, gstApplied: company.gstRegistered === true },
-        );
-        const estimate: Estimate = {
-          id: uid(),
-          jobId,
-          revision: stateRef.current.estimates.filter((e) => e.jobId === jobId).length + 1,
-          lines,
-          marginBp,
-          labourCents,
-          totals: {
-            subtotalCents: totals.subtotalCents + labourCents,
-            gstCents: totals.gstCents,
-            totalCents: totals.totalCents + labourCents,
-          },
-          fingerprint: fingerprint({ lines, marginBp, labourCents }),
-          createdAt: nowIso(),
-          updatedAt: nowIso(),
-        };
+        const estimate = buildEstimate(stateRef.current, jobId, lines, marginBp, labourCents);
         commit((prev) => ({
           ...prev,
           estimates: [estimate, ...prev.estimates],
@@ -930,9 +1008,42 @@ export function AppStoreProvider({ children }: { children: ReactNode }) {
         return estimate;
       },
 
+      repriceQuote: (quoteId, lines, marginBp) => {
+        const current = stateRef.current;
+        const quote = current.quotes.find((candidate) => candidate.id === quoteId);
+        if (!quote) return { ok: false, message: 'Quote not found.' };
+        const planes = current.planes.filter((plane) => plane.jobId === quote.jobId);
+        if (quoteGeometryState(quote, planes).state === 'CURRENT') {
+          return { ok: false, message: 'This quote already matches the current roof revision.' };
+        }
+        if (lines.length === 0) return { ok: false, message: 'There are no current priced lines to re-price from.' };
+        // The old quote is never edited: re-pricing creates a new estimate revision so the
+        // customer's original document and its fingerprint remain on record.
+        const estimate = buildEstimate(current, quote.jobId, lines, marginBp, 0);
+        commit((prev) => ({
+          ...prev,
+          estimates: [estimate, ...prev.estimates],
+          activity: withActivity(
+            prev,
+            'estimate.repriced',
+            'estimate',
+            estimate.id,
+            `Estimate revision ${estimate.revision} re-priced from quote ${quote.number} at the current roof revision.`,
+          ),
+        }));
+        return { ok: true, estimate };
+      },
+
       issueQuote: (jobId, estimateId, validUntil) => {
         const current = stateRef.current;
         if (!current.estimates.some((e) => e.id === estimateId)) return { ok: false, message: 'Estimate not found.' };
+        const job = current.jobs.find((j) => j.id === jobId);
+        if (!job) return { ok: false, message: 'Job not found.' };
+        // A quote is a commercial release of the geometry it was priced from.
+        const planes = current.planes.filter((plane) => plane.jobId === jobId);
+        const approvalBlocker = releaseBlocker(job, planes);
+        if (approvalBlocker) return { ok: false, message: approvalBlocker };
+        const geometryFingerprint = geometryApprovalFingerprint(planes);
         const gst = decideGst(current.company);
         if (!gst.ok) return { ok: false, message: gst.message };
         const gstApplied = gst.applied;
@@ -962,6 +1073,7 @@ export function AppStoreProvider({ children }: { children: ReactNode }) {
             issuedAt: nowIso(),
             validUntil,
             fingerprint: '',
+            geometryFingerprint,
             snapshot: null,
             createdAt: nowIso(),
           };
@@ -984,7 +1096,16 @@ export function AppStoreProvider({ children }: { children: ReactNode }) {
         return { ok: true };
       },
 
-      setQuoteStatus: (quoteId, status) =>
+      setQuoteStatus: (quoteId, status) => {
+        const current = stateRef.current;
+        const quote = current.quotes.find((q) => q.id === quoteId);
+        if (!quote || quote.status === 'draft') {
+          return { ok: false, message: 'Only issued quotes can be accepted or declined.' };
+        }
+        if (status === 'accepted') {
+          const blocker = quoteReleaseBlocker(quote, current.planes.filter((plane) => plane.jobId === quote.jobId));
+          if (blocker) return { ok: false, message: blocker };
+        }
         commit((prev) => {
           const quote = prev.quotes.find((q) => q.id === quoteId);
           if (!quote || quote.status === 'draft') return prev;
@@ -996,40 +1117,97 @@ export function AppStoreProvider({ children }: { children: ReactNode }) {
             ),
             activity: withActivity(prev, `quote.${status}`, 'quote', quoteId, `Quote ${quote.number} ${status}.`),
           };
-        }),
+        });
+        return { ok: true };
+      },
 
-      createInvoice: (jobId, quoteId) =>
+      createInvoice: (jobId, quoteId) => {
+        const current = stateRef.current;
+        const quote = quoteId ? current.quotes.find((q) => q.id === quoteId) : null;
+        if (quoteId && !quote) return { ok: false, message: 'Quote not found.' };
+        if (quote && quote.jobId !== jobId) return { ok: false, message: 'That quote belongs to a different job.' };
+        if (quote) {
+          const blocker = quoteReleaseBlocker(quote, current.planes.filter((plane) => plane.jobId === jobId));
+          if (blocker) return { ok: false, message: blocker };
+        }
         commit((prev) => {
-          const quote = prev.quotes.find((q) => q.id === quoteId);
-          const invoice: Invoice = {
-            id: uid(),
-            jobId,
-            number: nextDocNumber('INV', prev.invoices),
-            quoteId,
-            status: 'draft',
-            lines: quote?.lines ?? [],
-            totals: quote?.totals ?? { subtotalCents: 0, gstCents: 0, totalCents: 0 },
-            gstRegisteredSnapshot: prev.company.gstRegistered,
-            gstRateBp: prev.company.gstRateBp,
-            issuedAt: null,
-            dueDate: null,
-            voidReason: null,
-            fingerprint: '',
-            snapshot: null,
-            createdAt: nowIso(),
-          };
+          const quote = prev.quotes.find((q) => q.id === quoteId) ?? null;
+          const invoice = buildDraftInvoice(prev, jobId, quote);
           return {
             ...prev,
             invoices: [invoice, ...prev.invoices],
             activity: withActivity(prev, 'invoice.drafted', 'invoice', invoice.id, `${invoice.number} drafted.`),
           };
-        }),
+        });
+        return { ok: true };
+      },
+
+      supersedeInvoice: (invoiceId, quoteId) => {
+        const current = stateRef.current;
+        const invoice = current.invoices.find((i) => i.id === invoiceId);
+        if (!invoice) return { ok: false, message: 'Invoice not found.' };
+        const jobPlanes = current.planes.filter((plane) => plane.jobId === invoice.jobId);
+        const supersedeBlocker = invoiceSupersedeBlocker(invoice, jobPlanes);
+        if (supersedeBlocker) return { ok: false, message: supersedeBlocker };
+
+        const jobQuotes = current.quotes.filter((q) => q.jobId === invoice.jobId);
+        const requested = quoteId ? jobQuotes.find((q) => q.id === quoteId) : null;
+        if (quoteId && !requested) return { ok: false, message: 'That quote belongs to a different job.' };
+        const quote = requested ?? currentInvoiceQuote(jobQuotes, jobPlanes);
+        if (!quote) {
+          return {
+            ok: false,
+            message:
+              'No current quote describes this roof revision. Re-price a stale quote and issue it before drafting a replacement invoice.',
+          };
+        }
+        const quoteBlocker = quoteReleaseBlocker(quote, jobPlanes);
+        if (quoteBlocker) return { ok: false, message: quoteBlocker };
+
+        commit((prev) => {
+          const oldInvoice = prev.invoices.find((i) => i.id === invoiceId);
+          const sourceQuote = prev.quotes.find((q) => q.id === quote.id);
+          if (!oldInvoice || oldInvoice.status !== 'draft' || !sourceQuote) return prev;
+          const replacement = buildDraftInvoice(prev, oldInvoice.jobId, sourceQuote);
+          const superseded: Invoice = { ...oldInvoice, status: 'superseded', supersededByInvoiceId: replacement.id };
+          const drafted = withActivity(
+            prev,
+            'invoice.drafted',
+            'invoice',
+            replacement.id,
+            `${replacement.number} drafted to replace ${oldInvoice.number}.`,
+          );
+          return {
+            ...prev,
+            invoices: [replacement, ...prev.invoices.map((i) => (i.id === oldInvoice.id ? superseded : i))],
+            activity: withActivity(
+              { ...prev, activity: drafted },
+              'invoice.superseded',
+              'invoice',
+              oldInvoice.id,
+              `${oldInvoice.number} superseded by ${replacement.number} after the roof revision changed.`,
+            ),
+          };
+        });
+        return { ok: true };
+      },
 
       issueInvoice: (invoiceId) => {
         const current = stateRef.current;
         const candidate = current.invoices.find((i) => i.id === invoiceId);
         if (!candidate) return { ok: false, message: 'Invoice not found.' };
         if (candidate.status !== 'draft') return { ok: false, message: `${candidate.number} has already been ${candidate.status}.` };
+        const geometryBlocker = invoiceReleaseBlocker(
+          candidate,
+          current.planes.filter((plane) => plane.jobId === candidate.jobId),
+        );
+        if (geometryBlocker) return { ok: false, message: geometryBlocker };
+        if (candidate.quoteId) {
+          const quote = current.quotes.find((q) => q.id === candidate.quoteId);
+          if (!quote) return { ok: false, message: 'The quote this invoice came from no longer exists.' };
+          const blocker = quoteReleaseBlocker(quote, current.planes.filter((plane) => plane.jobId === candidate.jobId));
+          if (blocker) return { ok: false, message: blocker };
+        }
         const gst = decideGst(current.company);
         if (!gst.ok) return { ok: false, message: gst.message };
         const gstApplied = gst.applied;
@@ -1416,9 +1594,10 @@ export function AppStoreProvider({ children }: { children: ReactNode }) {
                 gutterOverhangMm: DEFAULT_GUTTER_OVERHANG_MM,
                 crsEpsg: 7855,
                 operatorApproved: false,
+                operatorApprovedAt: null,
+                operatorApprovedFingerprint: null,
                 operatorApprovedRevisionId: null,
                 operatorApprovedSnapshotId: null,
-                operatorApprovedAt: null,
                 colour: 'Monument (SYNTHETIC)',
                 requiredBy: null,
                 createdAt: stamp,

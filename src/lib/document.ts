@@ -24,7 +24,7 @@ export type CommercialDocument = {
   notes: string[];
   provenance: DocumentSnapshot['provenance'];
   /** Current state, never part of the fingerprint. */
-  status: { status: string; voidReason: string | null };
+  status: { status: string; voidReason: string | null; supersededByInvoiceId?: string | null };
   balanceCents: number | null;
   /** Where the frozen content came from. `legacy` means the document predates snapshots. */
   snapshot: 'captured' | 'legacy' | 'draft';
@@ -257,7 +257,11 @@ export function invoiceDocument(options: {
   balanceCents: number | null;
 }): CommercialDocument {
   const { invoice, balanceCents } = options;
-  const status = { status: invoice.status, voidReason: invoice.voidReason };
+  const status = {
+    status: invoice.status,
+    voidReason: invoice.voidReason,
+    supersededByInvoiceId: invoice.supersededByInvoiceId,
+  };
   if (invoice.snapshot) return fromSnapshot(invoice.snapshot, { status, balanceCents }, 'captured');
 
   const content = invoiceContent(options);

@@ -109,6 +109,26 @@ jobs:
         working-directory: repo
         run: python3 -m unittest discover -s ai-service/tests -t ai-service -v
 
+  automation-controller:
+    name: automation controller tests
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      # Standard library only: the controller imports the OpenHands SDK lazily, so
+      # these tests run without PyPI, an SDK install or an OpenHands account.
+      - name: Fetch the commit
+        run: |
+          git init --quiet repo
+          cd repo
+          git remote add origin "https://x-access-token:${{ github.token }}@github.com/${{ github.repository }}.git"
+          git fetch --quiet --depth 1 origin "${{ github.event.pull_request.head.sha || github.sha }}"
+          git checkout --quiet FETCH_HEAD
+      - name: Show the interpreter
+        run: python3 --version
+      - name: Controller unit tests
+        working-directory: repo
+        run: python3 -m unittest discover -s automation/openhands-sheet-set-pro-controller/tests -t automation/openhands-sheet-set-pro-controller -v
+
   database:
     name: database integrity
     runs-on: ubuntu-24.04

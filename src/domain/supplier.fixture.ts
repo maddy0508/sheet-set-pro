@@ -117,6 +117,7 @@ export function orderInput(overrides: Partial<SupplierOrderInput> = {}): Supplie
       gutterOverhangMm: 50,
       crsEpsg: null,
       operatorApproved: true,
+    operatorApprovedFingerprint: '0123456789abcdef',
       operatorApprovedRevisionId: null,
       operatorApprovedSnapshotId: null,
       operatorApprovedAt: null,

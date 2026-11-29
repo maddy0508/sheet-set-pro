@@ -20,7 +20,14 @@ export function MaterialsTab({ job, computation, profile }: JobTabProps) {
   const lineTotals = lines.map((line) => mulDivRound(line.quantityMicro, line.unitPriceCents, 1_000_000));
   const totalCents = lineTotals.reduce((sum, value) => sum + value, 0);
   const placeholderCount = lines.filter((line) => line.isPlaceholder).length;
-  const canExport = !computation.bom.incomplete && placeholderCount === 0;
+  // A supplier order releases the geometry the operator approved, so every
+  // order-grade condition (including a current approval) must hold.
+  const releaseBlockers = [
+    ...(computation.bom.incomplete ? ['The bill of materials is incomplete.'] : []),
+    ...(placeholderCount > 0 ? [`${placeholderCount} line${placeholderCount === 1 ? '' : 's'} still use unverified placeholder pricing.`] : []),
+    ...computation.orderBlockers,
+  ];
+  const canExport = releaseBlockers.length === 0;
 
   const download = () => {
     const rows = [
@@ -55,7 +62,7 @@ export function MaterialsTab({ job, computation, profile }: JobTabProps) {
           accent
           label="Supplier export"
           value={canExport ? 'Available' : 'Locked'}
-          hint={canExport ? 'Order-grade conditions met' : 'Requires verified specification'}
+          hint={canExport ? 'Order-grade conditions met' : 'Requires verified specification and current approval'}
         />
       </div>
 
@@ -140,7 +147,12 @@ export function MaterialsTab({ job, computation, profile }: JobTabProps) {
       ) : (
         <Notice tone="warn" icon={<IconAlert />}>
           <strong>Order-grade release is locked.</strong> A supplier cannot be asked to cut sheets from a specification
-          the business has not verified. Complete the product catalogue and record operator approval first.
+          the business has not verified and the operator has not approved for this exact roof revision.
+          <ul style={{ margin: '8px 0 0', paddingLeft: 18 }}>
+            {releaseBlockers.slice(0, 6).map((blocker) => (
+              <li key={blocker}>{blocker}</li>
+            ))}
+          </ul>
         </Notice>
       )}
 

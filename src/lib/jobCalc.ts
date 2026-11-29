@@ -10,6 +10,8 @@ import { LAYOUT_RULE_VERSION, computeLayout } from '@/domain/layout';
 import { degToMicro } from '@/domain/units';
 import { DEFAULT_GUTTER_OVERHANG_MM, planesWithOverhang, resolveOverhangMm } from '@/domain/overhang';
 import { checkRelease, type ReleaseInputs } from '@/domain/release';
+import type { ApprovalState } from '@/domain/approval';
+import { evaluateApproval } from '@/domain/approval';
 export { DEFAULT_GUTTER_OVERHANG_MM, resolveOverhangMm, planesWithOverhang };
 
 export function profileToContext(profile: CatalogueProfile | null): CatalogueContext {
@@ -70,6 +72,7 @@ export type JobComputation = {
   ruleVersion: string;
   verifiedControlDimensions: number;
   orderBlockers: string[];
+  approval: ApprovalState;
 };
 
 export function computeJob(params: {
@@ -102,6 +105,8 @@ export function computeJob(params: {
   const verifiedControlDimensions = measurements.filter(
     (m) => m.isActive && m.kind === 'control_dimension' && m.grade === 'ORDER_GRADE',
   ).length;
+  const approval = evaluateApproval(job, planes);
+  const approvalCurrent = approval.state === 'CURRENT';
 
   return {
     issues,
@@ -116,8 +121,15 @@ export function computeJob(params: {
     ruleVersion: LAYOUT_RULE_VERSION,
     verifiedControlDimensions,
     orderBlockers: [
-      ...orderGradeBlockers(sheeted, context, verifiedControlDimensions, job.operatorApproved),
-      ...checkRelease(release).blockers,
+      ...orderGradeBlockers(
+        planes,
+        context,
+        verifiedControlDimensions,
+        approvalCurrent,
+        approvalCurrent ? undefined : approval.reason,
+      ),
+      ...(release ? checkRelease(release).blockers : []),
     ],
+    approval,
   };
 }

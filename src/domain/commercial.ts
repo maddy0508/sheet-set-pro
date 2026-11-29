@@ -50,6 +50,9 @@ export function checkAllocation(params: {
   if (invoice.status === 'voided') {
     return refuse(`${invoice.number} has been voided and cannot receive payments.`);
   }
+  if (invoice.status === 'superseded') {
+    return refuse(`${invoice.number} was superseded by a later draft and cannot receive payments.`);
+  }
   if (allocatedToPayment(allocations, payment.id) + amountCents > payment.amountCents) {
     return refuse('Allocation exceeds the unallocated balance of this payment.');
   }
