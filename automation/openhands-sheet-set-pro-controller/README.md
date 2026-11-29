@@ -28,6 +28,9 @@ and then dispatches its own successor run.
 8. Publishes the updated state, dispatches the successor run, and sends the run's
    single completion callback.
 
+The sandbox and conversation ids are published **before** the turn starts, so a run
+that dies mid-turn still leaves the next run a way back to the same pair.
+
 ## 2. Continuity
 
 | Thing | Where it lives | How it is reused |
@@ -66,6 +69,10 @@ PR: <pull request URL, or none>
 `OUTCOME: progress` without a `NEXT_TASK` is rejected, and progress without a new
 commit reachable from a remote-tracking ref is a failure: a finished conversation
 is not evidence of work.
+
+`OUTCOME: complete` means the whole remaining scope of the application is done.
+A report that says `complete` but still names a `NEXT_TASK` is treated as progress,
+because finishing one task is not finishing the product.
 
 ## 5. Concurrency
 

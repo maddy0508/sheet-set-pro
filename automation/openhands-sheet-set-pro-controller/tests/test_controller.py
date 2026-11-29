@@ -58,6 +58,8 @@ class FakeCommandResult:
 class FakeSandboxWorkspace:
     """A workspace whose shell answers from a matcher table."""
 
+    sandbox_id = "sb-new"
+
     def __init__(self, answers: list[tuple[str, FakeCommandResult]] | None = None) -> None:
         self.answers = answers or []
         self.commands: list[str] = []
@@ -477,6 +479,15 @@ class DecisionTests(unittest.TestCase):
         )
         self.assertEqual(decision.action, "stop")
 
+    def test_complete_that_names_follow_up_work_keeps_going(self):
+        """Finishing a task is progress: complete means the product is finished."""
+        decision = controller.decide(
+            controller.AgentReport("complete", "next", "s", ""),
+            self.progress(True),
+            False,
+        )
+        self.assertEqual(decision.action, "dispatch")
+
     def test_progress_without_a_push_stops_rather_than_looping(self):
         decision = controller.decide(
             controller.AgentReport("progress", "next", "s", ""),
@@ -698,10 +709,47 @@ class SessionTests(unittest.TestCase):
 # Orchestration
 # --------------------------------------------------------------------------- #
 
+    def test_the_pointers_are_published_before_the_turn_runs(self):
+        state = controller.ControllerState()
+        published: list[controller.ControllerState] = []
+        workspace = FakeSandboxWorkspace(self.workspace_answers)
+        development = FakeSandboxWorkspace(self.workspace_answers)
+        events = [
+            agent_event(
+                "OUTCOME: progress\nNEXT_TASK: next task\nSUMMARY: did it\nPR: none"
+            )
+        ]
+
+        def sink(current: controller.ControllerState) -> None:
+            published.append(
+                controller.ControllerState(
+                    sandbox_id=current.sandbox_id,
+                    conversation_id=current.conversation_id,
+                )
+            )
+
+        with fake_sdk():
+            with fake_development_workspace(development):
+                with mock.patch.object(
+                    controller,
+                    "verify_progress",
+                    return_value=controller.Progress(
+                        frozenset(), frozenset(), "abc", False
+                    ),
+                ):
+                    controller.run_development_session(
+                        settings(), {}, state=state, state_sink=sink
+                    )
+
+        self.assertEqual(len(published), 1)
+        self.assertEqual(published[0].conversation_id, "new-conversation-id")
+        self.assertTrue(published[0].sandbox_id)
+
+
 
 class OrchestrationTests(unittest.TestCase):
     def _main(self, transport, state, *, result=None, runner_error=None):
-        def fake_runner(settings, env, *, state):
+        def fake_runner(settings, env, *, state, state_sink=None):
             if runner_error:
                 raise runner_error
             return result
