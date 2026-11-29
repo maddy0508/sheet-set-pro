@@ -35,6 +35,7 @@ npm run typecheck
 | Documents | Quote and invoice PDFs with the business block, GST treatment, provenance notes and a content fingerprint |
 | Billing | Invoice draft/issue/void, payments with idempotency, allocation, balances |
 | Activity | Append-only event trail per job |
+| Backup and restore | Whole-workspace file with a checksum, verified before it is restored; a refused or failed restore changes nothing |
 
 ## Design decisions worth knowing
 
@@ -101,6 +102,26 @@ src/styles/   design tokens and component styles
 
 The interface uses the supplied Sheet Set Pro identity: charcoal and steel body, slate blue panels,
 cyan accent. No other palette is substituted.
+
+## Backup and restore
+
+Settings offers one file that holds the whole workspace: customers, jobs, roof planes,
+flashings, evidence, measurements, calculations, estimates, quotes, invoices, payments,
+allocations, catalogue profiles and the activity log. Records keep their ids, so the
+references between them survive the round trip.
+
+The file carries a format name, a version and an FNV-1a checksum over the payload. A file is
+read in full before anything is restored, and it is refused — with the reason — if the format
+is not this application's, the version is newer than the build, a collection is missing, an
+id is duplicated, a record points at something that is not in the file, the checksum does not
+match, or the declared counts disagree with the records. A backup written by an older build
+that carries records this build no longer stores is refused rather than trimmed.
+
+Restoring replaces the workspace through the same single write path as any other change, so
+it is one transaction: if the write fails, the workspace is put back exactly as it was. In a
+shared workspace a restore is allowed only where there is nothing to lose, because the
+database keeps issued documents, payments and measurement evidence permanently. Restore into
+an empty workspace instead.
 
 ## Not in scope
 

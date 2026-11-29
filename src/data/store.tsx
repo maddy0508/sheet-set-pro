@@ -38,6 +38,7 @@ import { captureInvoiceSnapshot, captureQuoteSnapshot } from '@/lib/document';
 import type { EvidenceKind, FlashingKind, MeasurementGrade, SourceType } from '@/domain/types';
 import type { Flashing } from './types';
 import { normaliseTimestamp } from '@/lib/time';
+import { prepareRestore, type WorkspaceBackup } from '@/lib/backup';
 
 const STORAGE_KEY = 'sheet-set-pro.state.v1';
 
@@ -127,6 +128,8 @@ export type Actions = {
   ) => { ok: boolean; message?: string };
   allocatePayment: (paymentId: string, invoiceId: string, amountCents: number) => { ok: boolean; message?: string };
   recordSnapshot: (snapshot: Omit<CalcSnapshot, 'id' | 'createdAt'>) => void;
+  /** Replaces the workspace with a verified backup. Refused or failed restores change nothing. */
+  restoreWorkspace: (backup: WorkspaceBackup) => { ok: boolean; message?: string };
   resetWorkspace: () => void;
   loadSampleJob: () => void;
 };
@@ -886,6 +889,15 @@ export function AppStoreProvider({ children }: { children: ReactNode }) {
           ...prev,
           snapshots: [{ ...snapshot, id: uid(), createdAt: nowIso() }, ...prev.snapshots].slice(0, 200),
         })),
+
+      restoreWorkspace: (backup) => {
+        const prepared = prepareRestore(stateRef.current, backup, isSupabaseConfigured ? 'remote' : 'local');
+        if (!prepared.ok) return { ok: false, message: prepared.message };
+        // One write through the same path as any other change: refused or failed, the
+        // workspace is put back exactly as it was.
+        commit(() => prepared.state);
+        return { ok: true };
+      },
 
       resetWorkspace: () => {
         if (isSupabaseConfigured) {
