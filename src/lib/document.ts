@@ -104,8 +104,9 @@ function quoteContent(options: {
   customer: Customer | undefined;
   company: Company;
   catalogueVerified: boolean;
+  catalogueRevision?: string | null;
 }): FrozenContent {
-  const { quote, job, customer, company, catalogueVerified } = options;
+  const { quote, job, customer, company, catalogueVerified, catalogueRevision = null } = options;
   return {
     kind: 'QUOTE',
     heading: 'QUOTATION',
@@ -125,7 +126,7 @@ function quoteContent(options: {
       sourceType: job.sourceType,
       kind: 'QUOTE',
     }),
-    provenance: { catalogueVerified, recordType: job.sourceType },
+    provenance: { catalogueVerified, catalogueRevision, recordType: job.sourceType },
   };
 }
 
@@ -135,8 +136,9 @@ function invoiceContent(options: {
   customer: Customer | undefined;
   company: Company;
   catalogueVerified: boolean;
+  catalogueRevision?: string | null;
 }): FrozenContent {
-  const { invoice, job, customer, company, catalogueVerified } = options;
+  const { invoice, job, customer, company, catalogueVerified, catalogueRevision = null } = options;
   const gstApplied = invoice.gstRegisteredSnapshot === true;
   return {
     kind: 'INVOICE',
@@ -157,7 +159,7 @@ function invoiceContent(options: {
       sourceType: job.sourceType,
       kind: 'INVOICE',
     }),
-    provenance: { catalogueVerified, recordType: job.sourceType },
+    provenance: { catalogueVerified, catalogueRevision, recordType: job.sourceType },
   };
 }
 
@@ -176,6 +178,7 @@ export function captureQuoteSnapshot(options: {
   customer: Customer | undefined;
   company: Company;
   catalogueVerified: boolean;
+  catalogueRevision?: string | null;
 }): DocumentSnapshot {
   const content = quoteContent(options);
   return { version: 1, capturedAt: new Date().toISOString(), ...content, fingerprint: contentFingerprint(content) };
@@ -187,6 +190,7 @@ export function captureInvoiceSnapshot(options: {
   customer: Customer | undefined;
   company: Company;
   catalogueVerified: boolean;
+  catalogueRevision?: string | null;
 }): DocumentSnapshot {
   const content = invoiceContent(options);
   return { version: 1, capturedAt: new Date().toISOString(), ...content, fingerprint: contentFingerprint(content) };

@@ -1,5 +1,6 @@
 import { useMemo, useState } from 'react';
 import { useStore } from '@/data/store';
+import { isOrderGrade } from '@/domain/catalogue';
 import { applyMargin, computeTotals, repriceLineStructure } from '@/domain/pricing';
 import { formatAreaM2, formatCents, MM_PER_M } from '@/domain/units';
 import type { DocLine, Quote } from '@/data/types';
@@ -71,7 +72,7 @@ export function CommercialTab({ job, planes, computation, profile }: JobTabProps
   const sellSubtotal = allTotals.subtotalCents;
   const gstCents = allTotals.gstCents;
 
-  const catalogueVerified = profile?.verificationState === 'VERIFIED';
+  const catalogueVerified = profile ? isOrderGrade(profile) : false;
   const quoteBlocker = computation.approval.state === 'CURRENT' ? null : computation.approval.reason;
   const saveQuotePdf = (quoteId: string) => {
     const quote = quotes.find((candidate) => candidate.id === quoteId);

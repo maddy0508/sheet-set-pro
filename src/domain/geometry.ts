@@ -1,5 +1,6 @@
 import { NumericError, assertLengthMm, ceilDiv, mulDivRound } from './units';
-import { planRunMm } from './roof3d';
+import { planRunMm, planeSheetFootprint, planeSheetPlanAreaMm2 } from './roof3d';
+import { slopeFactorMicro } from './pitch';
 import type { PlaneGeometry } from './types';
 
 export type PlaneMetrics = {
@@ -16,14 +17,31 @@ export function ridgeWidthMm(plane: PlaneGeometry): number {
   return Math.max(0, Math.min(plane.widthMm, plane.ridgeWidthMm));
 }
 
+/** Gutter overhang this plane carries, in millimetres of horizontal projection. */
+export function planeOverhangMm(plane: PlaneGeometry): number {
+  const value = plane.eaveOverhangMm ?? 0;
+  return Number.isFinite(value) && value > 0 ? Math.round(value) : 0;
+}
+
 /**
- * Area of a plane measured on the roof surface.
+ * Area of the building surface, measured on the roof surface and ignoring the overhang.
  *
  * A hip end narrows towards the ridge, so its surface is a trapezoid: the mean of the eave
  * and ridge widths over the slope length. A plain rectangle reduces to width x length.
  */
-export function planeAreaMm2(plane: PlaneGeometry): number {
+export function planeMeasuredAreaMm2(plane: PlaneGeometry): number {
   return mulDivRound(plane.widthMm + ridgeWidthMm(plane), plane.lengthMm, 2);
+}
+
+/**
+ * Area of the sheeted surface: the building surface plus the strip that runs past the eave,
+ * `width x slope(overhang)`. This is the same as taking the adjusted plan area — the plan
+ * footprint including the overhang — and multiplying it by the plane's slope factor.
+ */
+export function planeAreaMm2(plane: PlaneGeometry): number {
+  if (planeOverhangMm(plane) === 0) return planeMeasuredAreaMm2(plane);
+  const plan = planeSheetPlanAreaMm2({ ...plane, fall: plane.fall ?? 'south', id: '', ref: plane.ref });
+  return mulDivRound(plan, slopeFactorMicro(plane.pitchMicrodeg), 1_000_000);
 }
 
 export function planeMetrics(plane: PlaneGeometry): PlaneMetrics {
@@ -49,6 +67,12 @@ export function planeBounds(plane: PlaneGeometry): Bounds {
     return { minX: plane.xMm, minY: plane.yMm, maxX: plane.xMm + runMm, maxY: plane.yMm + plane.widthMm };
   }
   return { minX: plane.xMm, minY: plane.yMm, maxX: plane.xMm + plane.widthMm, maxY: plane.yMm + runMm };
+}
+
+/** The bounds the sheets occupy: the building bounds plus the gutter overhang. */
+export function planeSheetBounds(plane: PlaneGeometry): Bounds {
+  const footprint = planeSheetFootprint({ ...plane, fall: plane.fall ?? 'south', id: '', ref: plane.ref });
+  return { minX: footprint.minXMm, minY: footprint.minYMm, maxX: footprint.maxXMm, maxY: footprint.maxYMm };
 }
 
 export function boundsOverlap(a: Bounds, b: Bounds): boolean {

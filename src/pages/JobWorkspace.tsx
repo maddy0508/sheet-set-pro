@@ -8,17 +8,46 @@ import { Badge, Card, Field, JobStatusBadge, Notice, SelectInput, SourceBadge, S
 import { IconAlert, IconArrowLeft, IconCheck } from '@/ui/icons';
 import type { JobStatus } from '@/data/types';
 import { MeasureTab } from './job/MeasureTab';
+import { OutlineTab } from './job/OutlineTab';
 import { RoofTab } from './job/RoofTab';
+import { AerialTab } from './job/AerialTab';
 import { LayoutTab } from './job/LayoutTab';
 import { MaterialsTab } from './job/MaterialsTab';
+import { OrderTab } from './job/OrderTab';
 import { CommercialTab } from './job/CommercialTab';
 import { BillingTab } from './job/BillingTab';
+import { releaseInputsFor } from '@/domain/release';
 
 const ModelTab = lazy(() => import('./job/ModelTab').then((module) => ({ default: module.ModelTab })));
 
-type TabId = 'overview' | 'measure' | 'roof' | 'model' | 'layout' | 'materials' | 'commercial' | 'billing' | 'activity';
+type TabId =
+  | 'overview'
+  | 'measure'
+  | 'outline'
+  | 'roof'
+  | 'aerial'
+  | 'model'
+  | 'layout'
+  | 'materials'
+  | 'order'
+  | 'commercial'
+  | 'billing'
+  | 'activity';
 
-const TAB_IDS: TabId[] = ['overview', 'measure', 'roof', 'model', 'layout', 'materials', 'commercial', 'billing', 'activity'];
+const TAB_IDS: TabId[] = [
+  'overview',
+  'measure',
+  'outline',
+  'roof',
+  'aerial',
+  'model',
+  'layout',
+  'materials',
+  'order',
+  'commercial',
+  'billing',
+  'activity',
+];
 
 export function JobWorkspace() {
   const { jobId = '' } = useParams();
@@ -32,10 +61,14 @@ export function JobWorkspace() {
   const evidence = useMemo(() => state.evidence.filter((e) => e.jobId === jobId), [state.evidence, jobId]);
   const measurements = useMemo(() => state.measurements.filter((m) => m.jobId === jobId), [state.measurements, jobId]);
   const profile = state.catalogue.find((p) => p.id === job?.profileId) ?? null;
+  const approvedRevision = state.geometryRevisions.find((revision) => revision.id === job?.operatorApprovedRevisionId);
 
   const computation = useMemo(
-    () => (job ? computeJob({ job, planes, flashings, measurements, profile }) : null),
-    [job, planes, flashings, measurements, profile],
+    () =>
+      job
+        ? computeJob({ job, planes, flashings, measurements, profile, release: releaseInputsFor(state, job.id) })
+        : null,
+    [job, planes, flashings, measurements, profile, state],
   );
 
   const rawTab = params.get('tab') as TabId | null;
@@ -68,10 +101,26 @@ export function JobWorkspace() {
     company: state.company,
   });
 
-  const tabProps = { job, planes, flashings, evidence, measurements, profile, computation, costing };
+  // The tabs see the planes the calculation ran on, so the plan, the 3D model and the
+  // numbers can never disagree about the overhang.
+  const tabProps = {
+    job,
+    planes: computation.planes,
+    flashings,
+    evidence,
+    measurements,
+    profile,
+    computation,
+    costing,
+  };
 
   const nextStep = (() => {
-    if (planes.length === 0) return { label: 'Capture the roof', tab: 'roof' as TabId, detail: 'Draw or enter the roof planes to begin.' };
+    if (planes.length === 0)
+      return {
+        label: 'Capture the roof',
+        tab: 'outline' as TabId,
+        detail: 'Trace the outline, divide it into planes and accept the geometry.',
+      };
     if (computation.blockingCount > 0) return { label: 'Resolve validation', tab: 'roof' as TabId, detail: `${computation.blockingCount} blocking check${computation.blockingCount === 1 ? '' : 's'} must be cleared.` };
     if (!computation.layout.ok) return { label: 'Complete the product rules', tab: 'layout' as TabId, detail: computation.layout.reason };
     if (estimates.length === 0) return { label: 'Build an estimate', tab: 'commercial' as TabId, detail: 'Turn the bill of materials into a priced revision.' };
@@ -157,10 +206,22 @@ export function JobWorkspace() {
           items={[
             { id: 'overview', label: 'Overview' },
             { id: 'measure', label: 'Measure', count: measurements.filter((m) => m.isActive).length },
+            {
+              id: 'outline',
+              label: 'Roof outline',
+              count: state.geometryRevisions.filter((revision) => revision.jobId === job.id && revision.state !== 'SUPERSEDED')
+                .length,
+            },
             { id: 'roof', label: 'Roof', count: planes.length },
+            { id: 'aerial', label: 'Aerial & AI' },
             { id: 'model', label: '3D model', count: planes.length },
             { id: 'layout', label: 'Sheet layout' },
             { id: 'materials', label: 'Materials', count: computation.bom.lines.length },
+            {
+              id: 'order',
+              label: 'Supplier order',
+              count: state.supplierExports.filter((entry) => entry.jobId === job.id).length,
+            },
             { id: 'commercial', label: 'Estimate & quote', count: quotes.length },
             { id: 'billing', label: 'Invoice & payments', count: invoices.length },
             { id: 'activity', label: 'Activity' },
@@ -249,9 +310,17 @@ export function JobWorkspace() {
                 <Card title="Operator approval" subtitle="Required before any order-grade release">
                   {computation.approval.state === 'CURRENT' ? (
                     <Notice tone="ok" icon={<IconCheck />}>
-                      Approved {new Date(computation.approval.approvedAt).toLocaleString('en-AU')} for roof revision{' '}
-                      <span className="mono">{computation.approval.fingerprint.slice(0, 12)}</span>. Any change to the
-                      roof geometry will make this approval stale.
+                      Approved {new Date(computation.approval.approvedAt).toLocaleString('en-AU')} for{' '}
+                      {approvedRevision ? `roof revision ${approvedRevision.revision}` : 'the current roof geometry'}
+                      {job.operatorApprovedSnapshotId ? (
+                        <>
+                          {' '}and calculation{' '}
+                          <span className="mono">{job.operatorApprovedSnapshotId.slice(0, 8)}</span>
+                        </>
+                      ) : (
+                        <> with no calculation attached, so the order stays blocked until it is calculated</>
+                      )}
+                      . Any change to the roof geometry will make this approval stale.
                     </Notice>
                   ) : (
                     <Notice tone={computation.approval.state === 'STALE' ? 'warn' : 'info'} icon={<IconAlert />}>
@@ -340,7 +409,9 @@ export function JobWorkspace() {
           )}
 
           {activeTab === 'measure' && <MeasureTab {...tabProps} />}
+          {activeTab === 'outline' && <OutlineTab {...tabProps} />}
           {activeTab === 'roof' && <RoofTab {...tabProps} />}
+          {activeTab === 'aerial' && <AerialTab job={job} />}
           {activeTab === 'model' && (
             <Suspense fallback={<div className="empty">Loading the 3D model…</div>}>
               <ModelTab {...tabProps} />
@@ -348,6 +419,7 @@ export function JobWorkspace() {
           )}
           {activeTab === 'layout' && <LayoutTab {...tabProps} />}
           {activeTab === 'materials' && <MaterialsTab {...tabProps} />}
+          {activeTab === 'order' && <OrderTab {...tabProps} />}
           {activeTab === 'commercial' && <CommercialTab {...tabProps} />}
           {activeTab === 'billing' && <BillingTab {...tabProps} />}
 

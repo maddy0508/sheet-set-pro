@@ -1,14 +1,18 @@
 import type { CatalogueProfile, Flashing, Job, Measurement, Plane } from '@/data/types';
+import type { RoofModel } from '@/domain/roof3d';
+import { asRoofPlane, buildRoofModel } from '@/domain/roof3d';
 import type { CatalogueContext } from '@/domain/validation';
 import { EMPTY_CATALOGUE, orderGradeBlockers, validateRoof } from '@/domain/validation';
 import type { MaterialProfile } from '@/domain/material';
 import { buildBom } from '@/domain/material';
 import type { LayoutResult } from '@/domain/layout';
-import { computeLayout } from '@/domain/layout';
+import { LAYOUT_RULE_VERSION, computeLayout } from '@/domain/layout';
 import { degToMicro } from '@/domain/units';
-import { totalAreaMm2 } from '@/domain/geometry';
+import { DEFAULT_GUTTER_OVERHANG_MM, planesWithOverhang, resolveOverhangMm } from '@/domain/overhang';
+import { checkRelease, type ReleaseInputs } from '@/domain/release';
 import type { ApprovalState } from '@/domain/approval';
 import { evaluateApproval } from '@/domain/approval';
+export { DEFAULT_GUTTER_OVERHANG_MM, resolveOverhangMm, planesWithOverhang };
 
 export function profileToContext(profile: CatalogueProfile | null): CatalogueContext {
   if (!profile) return EMPTY_CATALOGUE;
@@ -18,6 +22,7 @@ export function profileToContext(profile: CatalogueProfile | null): CatalogueCon
     maxLengthMm: profile.maxLengthMm,
     hasLapRule: profile.lapLongitudinalMm !== null && profile.lapTransverseMm !== null,
     verificationState: profile.verificationState,
+    sourceType: profile.sourceType,
   };
 }
 
@@ -54,7 +59,17 @@ export type JobComputation = {
   blockingCount: number;
   layout: LayoutResult;
   bom: ReturnType<typeof buildBom>;
+  /** Sheeted area on the slope: adjusted plan area x slope factor, per plane. */
   areaMm2: number;
+  /** Plan area of the sheeted surface, overhang included. */
+  planAreaMm2: number;
+  /** The roof model every output reads, including the overhang. */
+  model: RoofModel;
+  /** The planes the calculation ran on, with their overhang resolved. */
+  planes: Plane[];
+  /** Gutter overhang the job applies where a plane does not state its own. */
+  gutterOverhangMm: number;
+  ruleVersion: string;
   verifiedControlDimensions: number;
   orderBlockers: string[];
   approval: ApprovalState;
@@ -66,19 +81,23 @@ export function computeJob(params: {
   flashings: Flashing[];
   measurements: Measurement[];
   profile: CatalogueProfile | null;
+  /** The calculation-versus-geometry relationship release will be judged on. */
+  release: ReleaseInputs;
 }): JobComputation {
-  const { job, planes, flashings, measurements, profile } = params;
+  const { job, planes, flashings, measurements, profile, release } = params;
   const context = profileToContext(profile);
-  const issues = validateRoof(planes, context);
-  const layout = computeLayout(planes, {
+  const gutterOverhangMm = job.gutterOverhangMm ?? DEFAULT_GUTTER_OVERHANG_MM;
+  const sheeted = planesWithOverhang(planes, gutterOverhangMm);
+  const model = buildRoofModel(sheeted.map(asRoofPlane));
+  const issues = validateRoof(sheeted, context);
+  const layout = computeLayout(sheeted, {
     effectiveCoverMm: context.effectiveCoverMm,
     maxLengthMm: context.maxLengthMm,
     lapTransverseMm: profile?.lapTransverseMm ?? 0,
-    eaveAllowanceMm: 60,
-    topAllowanceMm: 40,
+    topAllowanceMm: 0,
   });
   const bom = buildBom({
-    planes,
+    planes: sheeted,
     layout,
     flashings: flashings.map((f) => ({ kind: f.kind, lengthMm: f.lengthMm })),
     profile: profileToMaterial(profile),
@@ -94,15 +113,23 @@ export function computeJob(params: {
     blockingCount: issues.filter((i) => i.severity === 'blocking').length,
     layout,
     bom,
-    areaMm2: totalAreaMm2(planes),
+    areaMm2: model.slopeAreaMm2,
+    planAreaMm2: model.planAreaMm2,
+    model,
+    planes: sheeted,
+    gutterOverhangMm,
+    ruleVersion: LAYOUT_RULE_VERSION,
     verifiedControlDimensions,
-    orderBlockers: orderGradeBlockers(
-      planes,
-      context,
-      verifiedControlDimensions,
-      approvalCurrent,
-      approvalCurrent ? undefined : approval.reason,
-    ),
+    orderBlockers: [
+      ...orderGradeBlockers(
+        planes,
+        context,
+        verifiedControlDimensions,
+        approvalCurrent,
+        approvalCurrent ? undefined : approval.reason,
+      ),
+      ...(release ? checkRelease(release).blockers : []),
+    ],
     approval,
   };
 }

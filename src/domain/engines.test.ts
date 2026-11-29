@@ -61,8 +61,7 @@ describe('sheet layout', () => {
       effectiveCoverMm: 762,
       maxLengthMm: 8200,
       lapTransverseMm: 150,
-      eaveAllowanceMm: 60,
-      topAllowanceMm: 40,
+      topAllowanceMm: 0,
     });
     expect(result.ok).toBe(true);
     if (!result.ok) return;
@@ -77,7 +76,6 @@ describe('sheet layout', () => {
       effectiveCoverMm: 762,
       maxLengthMm: 8200,
       lapTransverseMm: 150,
-      eaveAllowanceMm: 0,
       topAllowanceMm: 0,
     });
     expect(result.ok).toBe(true);
@@ -92,7 +90,6 @@ describe('sheet layout', () => {
       effectiveCoverMm: null,
       maxLengthMm: 8200,
       lapTransverseMm: 150,
-      eaveAllowanceMm: 0,
       topAllowanceMm: 0,
     });
     expect(result.ok).toBe(false);
@@ -136,7 +133,22 @@ describe('validation', () => {
 
   it('blocks overlapping planes', () => {
     const issues = validateRoof([plane('P1', 3000, 3000), plane('P2', 3000, 3000, 22.5, 1000)], verifiedCatalogue);
-    expect(issues.some((issue) => issue.ruleId === 'GEO-006' && issue.severity === 'blocking')).toBe(true);
+    const overlap = issues.find((issue) => issue.ruleId === 'GEO-006');
+    expect(overlap?.severity).toBe('blocking');
+    expect(overlap?.message).toContain('m² of the same plan area');
+  });
+
+  it('accepts a hipped roof, whose plane boxes overlap but whose surfaces only meet at hips', () => {
+    // 6000 x 4000 hip: the front and side planes have overlapping bounding boxes, which is
+    // the commonest roof there is, so a box test would make it impossible to capture.
+    const hip = [
+      { ...plane('F', 6000, 2828, 45), yMm: 2000, fall: 'south' as const, ridgeWidthMm: 2000 },
+      { ...plane('B', 6000, 2828, 45), yMm: 0, fall: 'north' as const, ridgeWidthMm: 2000 },
+      { ...plane('L', 4000, 2828, 45), yMm: 0, fall: 'west' as const, ridgeWidthMm: 0 },
+      { ...plane('R', 4000, 2828, 45), xMm: 4000, yMm: 0, fall: 'east' as const, ridgeWidthMm: 0 },
+    ];
+    const issues = validateRoof(hip, verifiedCatalogue);
+    expect(issues.some((issue) => issue.ruleId === 'GEO-006')).toBe(false);
   });
 
   it('treats below-minimum pitch as blocking when the catalogue is verified', () => {
@@ -158,6 +170,26 @@ describe('validation', () => {
     const blockers = orderGradeBlockers([plane('P1', 3000, 3000)], verifiedCatalogue, 1, true);
     expect(blockers).toEqual([]);
   });
+
+  it('refuses order grade for a test record however complete it is', () => {
+    const blockers = orderGradeBlockers(
+      [plane('P1', 3000, 3000)],
+      { ...verifiedCatalogue, sourceType: 'TEST' },
+      1,
+      true,
+    );
+    expect(blockers).toEqual(['The selected product is a test record, so it cannot be ordered.']);
+  });
+
+  it('refuses order grade for synthetic development data', () => {
+    const blockers = orderGradeBlockers(
+      [plane('P1', 3000, 3000)],
+      { ...verifiedCatalogue, sourceType: 'SYNTHETIC' },
+      1,
+      true,
+    );
+    expect(blockers.join(' ')).toMatch(/synthetic development data/i);
+  });
 });
 
 describe('bill of materials', () => {
@@ -165,8 +197,7 @@ describe('bill of materials', () => {
     effectiveCoverMm: 762,
     maxLengthMm: 8200,
     lapTransverseMm: 150,
-    eaveAllowanceMm: 60,
-    topAllowanceMm: 40,
+    topAllowanceMm: 0,
   });
 
   const profile = {
@@ -197,15 +228,33 @@ describe('bill of materials', () => {
     const sheetLines = bom.lines.filter((line) => line.category === 'sheet');
     expect(sheetLines).toHaveLength(1);
     expect(sheetLines[0].quantityMicro).toBe(8_000_000);
-    expect(sheetLines[0].unitPriceCents).toBe(7400);
+    expect(sheetLines[0].unitPriceCents).toBe(7200);
   });
 
-  it('prices flashing in lineal metres', () => {
+  it('prices flashing in lineal metres and keeps the ridge lap separate', () => {
     const bom = buildBom({ planes: [plane('P1', 6000, 3600)], layout, flashings: [{ kind: 'ridge', lengthMm: 6000 }], profile });
     const ridge = bom.lines.find((line) => line.key === 'flashing-ridge');
-    expect(ridge?.quantityMicro).toBe(6_000_000);
+    expect(ridge?.baseQuantityMicro).toBe(6_000_000);
+    expect(ridge?.allowanceBp).toBe(500);
+    expect(ridge?.lapQuantityMicro).toBe(300_000);
+    expect(ridge?.quantityMicro).toBe(6_300_000);
     expect(ridge?.unit).toBe('m');
     expect(ridge?.unitPriceCents).toBe(3000);
+  });
+
+  it('applies no blanket lap to a category without an established rule', () => {
+    const bom = buildBom({
+      planes: [plane('P1', 6000, 3600)],
+      layout,
+      flashings: [{ kind: 'hip', lengthMm: 6000 }, { kind: 'valley', lengthMm: 4000 }],
+      profile,
+    });
+    const hip = bom.lines.find((line) => line.key === 'flashing-hip');
+    const valley = bom.lines.find((line) => line.key === 'flashing-valley');
+    expect(hip?.allowanceBp).toBeNull();
+    expect(hip?.quantityMicro).toBe(6_000_000);
+    expect(valley?.quantityMicro).toBe(4_000_000);
+    expect(hip?.note).toMatch(/no lap allowance/i);
   });
 
   it('does not invent a fastener quantity when the rule is missing', () => {

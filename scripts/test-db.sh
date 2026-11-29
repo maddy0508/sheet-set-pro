@@ -36,6 +36,9 @@ run_sql "${DB_NAME}" "${ROOT}/supabase/tests/harness.sql" >/dev/null
 echo "Running access-control and history suite…"
 run_sql "${DB_NAME}" "${ROOT}/supabase/tests/rls_test.sql"
 
+echo "Running catalogue verification suite…"
+run_sql "${DB_NAME}" "${ROOT}/supabase/tests/catalogue_verification_test.sql"
+
 echo "Running commercial integrity suite…"
 run_sql "${DB_NAME}" "${ROOT}/supabase/tests/commercial_integrity_test.sql"
 

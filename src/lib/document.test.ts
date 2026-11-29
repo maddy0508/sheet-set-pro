@@ -171,7 +171,7 @@ describe('commercial documents', () => {
     expect(doc.notes.join(' ')).toContain('not for manufacture');
     expect(doc.lines[0].unverified).toBe(true);
     expect(doc.lines[1].unverified).toBe(false);
-    expect(doc.provenance).toEqual({ catalogueVerified: false, recordType: 'SYNTHETIC' });
+    expect(doc.provenance).toEqual({ catalogueVerified: false, catalogueRevision: null, recordType: 'SYNTHETIC' });
   });
 
   it('warns when GST registration is unconfirmed', () => {

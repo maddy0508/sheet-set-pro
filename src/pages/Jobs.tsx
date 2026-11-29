@@ -1,11 +1,14 @@
 import { useEffect, useMemo, useState } from 'react';
 import { useNavigate, useSearchParams } from 'react-router-dom';
 import { useStore } from '@/data/store';
+import { isOrderGrade } from '@/domain/catalogue';
+import { selectableProfiles } from './catalogue/catalogueView';
 import type { JobStatus } from '@/data/types';
 import { formatAreaM2 } from '@/domain/units';
 import { computeJob } from '@/lib/jobCalc';
-import { Card, EmptyState, Field, JobStatusBadge, Modal, PageHead, SelectInput, SourceBadge, TextArea, TextInput, Badge } from '@/ui';
+import { Card, EmptyState, Field, JobStatusBadge, Modal, PageHead, SelectInput, SourceBadge, TextArea, TextInput, Badge, UnitInput } from '@/ui';
 import { IconPlus } from '@/ui/icons';
+import { releaseInputsFor } from '@/domain/release';
 
 const STATUSES: { value: JobStatus | 'all'; label: string }[] = [
   { value: 'all', label: 'All statuses' },
@@ -36,6 +39,7 @@ export function Jobs() {
     profileId: '',
     sourceType: 'REAL' as 'REAL' | 'SYNTHETIC' | 'TEST',
     crsEpsg: '7855',
+    gutterOverhang: '50',
   });
   const [error, setError] = useState('');
 
@@ -50,7 +54,9 @@ export function Jobs() {
 
   useEffect(() => {
     if (creating && !draft.customerId && state.customers.length > 0) {
-      setDraft((d) => ({ ...d, customerId: d.customerId || state.customers[0].id, profileId: d.profileId || state.catalogue[0]?.id || '' }));
+      const usable = selectableProfiles(state.catalogue);
+      const preferred = usable.find((profile) => isOrderGrade(profile)) ?? usable[0];
+      setDraft((d) => ({ ...d, customerId: d.customerId || state.customers[0].id, profileId: d.profileId || preferred?.id || '' }));
     }
   }, [creating, draft.customerId, state.customers, state.catalogue]);
 
@@ -80,11 +86,12 @@ export function Jobs() {
       profileId: draft.profileId || null,
       sourceType: draft.sourceType,
       crsEpsg: draft.crsEpsg ? Number(draft.crsEpsg) : null,
+      gutterOverhangMm: Number.isFinite(Number(draft.gutterOverhang)) ? Math.max(0, Math.round(Number(draft.gutterOverhang))) : 50,
       status: 'draft',
     });
     setCreating(false);
     setError('');
-    setDraft({ customerId: '', title: '', siteAddress: '', notes: '', profileId: '', sourceType: 'REAL', crsEpsg: '7855' });
+    setDraft({ customerId: '', title: '', siteAddress: '', notes: '', profileId: '', sourceType: 'REAL', crsEpsg: '7855', gutterOverhang: '50' });
     navigate(`/jobs/${job.id}`);
   };
 
@@ -184,6 +191,7 @@ export function Jobs() {
                     flashings: state.flashings.filter((f) => f.jobId === job.id),
                     measurements: state.measurements.filter((m) => m.jobId === job.id),
                     profile: state.catalogue.find((p) => p.id === job.profileId) ?? null,
+                    release: releaseInputsFor(state, job.id),
                   });
                   return (
                     <tr key={job.id} className="row-clickable" onClick={() => navigate(`/jobs/${job.id}`)}>
@@ -260,11 +268,14 @@ export function Jobs() {
               <TextInput value={draft.siteAddress} onChange={(e) => setDraft({ ...draft, siteAddress: e.target.value })} />
             </Field>
             <div className="form-row">
-              <Field label="Product" hint="Synthetic specifications are labelled in the catalogue.">
+              <Field
+                label="Product"
+                hint="Only products still on file. The catalogue shows which are verified for order grade."
+              >
                 <SelectInput value={draft.profileId} onChange={(e) => setDraft({ ...draft, profileId: e.target.value })}>
-                  {state.catalogue.map((profile) => (
+                  {selectableProfiles(state.catalogue).map((profile) => (
                     <option key={profile.id} value={profile.id}>
-                      {profile.name}
+                      {profile.name} — {isOrderGrade(profile) ? 'verified' : 'not verified'}
                     </option>
                   ))}
                 </SelectInput>
@@ -278,6 +289,16 @@ export function Jobs() {
                 </SelectInput>
               </Field>
             </div>
+            <Field
+              label="Gutter overhang"
+              hint="Horizontal projection of the sheets past the eave. Adds to the sheeted area and every sheet length."
+            >
+              <UnitInput
+                unit="mm"
+                value={draft.gutterOverhang}
+                onChange={(e) => setDraft({ ...draft, gutterOverhang: e.target.value })}
+              />
+            </Field>
             <Field label="Record type" hint="Synthetic and test jobs are excluded from real reporting.">
               <SelectInput
                 value={draft.sourceType}

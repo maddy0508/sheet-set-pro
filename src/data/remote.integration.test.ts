@@ -1,7 +1,24 @@
 import { createClient } from '@supabase/supabase-js';
 import { describe, expect, it } from 'vitest';
-import type { Allocation, AppState, Customer, Evidence, Invoice, Job, Measurement, Payment, Plane, Quote } from './types';
+import type {
+  Allocation,
+  AppState,
+  CalcSnapshot,
+  CatalogueProfile,
+  CatalogueRevision,
+  Customer,
+  Evidence,
+  Invoice,
+  Job,
+  Measurement,
+  Payment,
+  Plane,
+  Quote,
+} from './types';
 import { captureInvoiceSnapshot } from '@/lib/document';
+import { buildRevision } from '@/domain/geometryRevision';
+import { specificationOf } from '@/domain/catalogue';
+import { divideOutline } from '@/domain/roofPlanes';
 import { claimWorkspace, fetchWorkspaceStatus, loadWorkspace, persistStateChange } from './remote';
 
 /**
@@ -381,6 +398,76 @@ run('persistence over the real API', () => {
     expect((await loadWorkspace()).planes.some((row) => row.id === newPlane.id)).toBe(false);
   });
 
+  it('saves a geometry revision, accepts it, and freezes the accepted geometry', async () => {
+    const before = await loadWorkspace();
+
+    const outline = [
+      { xMm: 0, yMm: 0 },
+      { xMm: 6000, yMm: 0 },
+      { xMm: 6000, yMm: 4000 },
+      { xMm: 0, yMm: 4000 },
+    ];
+    const revision = buildRevision({
+      id: 'd0d0d0d0-3333-4333-8333-000000000001',
+      jobId: job.id,
+      revision: 1,
+      outline,
+      planes: divideOutline(outline, 'gable', { pitchMicrodeg: 22_500_000, fall: 'south' }),
+      provenance: {
+        kind: 'manual',
+        imageRef: null,
+        imageWidthPx: null,
+        imageHeightPx: null,
+        groundSampleMmPerPx: null,
+        crsEpsg: null,
+        georeferencing: 'none',
+        controlPointResidualRm: null,
+        aiModels: [],
+        capturedAt: null,
+        method: 'API integration fixture.',
+      },
+      operatorEdits: 1,
+      createdAt: stamp,
+    });
+
+    const drafted: AppState = { ...before, geometryRevisions: [...before.geometryRevisions, revision] };
+    await persistStateChange(before, drafted);
+
+    const afterDraft = await loadWorkspace();
+    const stored = afterDraft.geometryRevisions.find((row) => row.id === revision.id);
+    expect(stored?.state).toBe('DRAFT');
+    expect(stored?.outline).toHaveLength(4);
+    expect(stored?.planes).toHaveLength(2);
+    expect(stored?.fingerprint).toBe(revision.fingerprint);
+    expect(stored?.provenance.method).toBe('API integration fixture.');
+
+    const acceptedAt = '2026-11-28T06:00:00.000Z';
+    const accepted: AppState = {
+      ...afterDraft,
+      geometryRevisions: afterDraft.geometryRevisions.map((row) =>
+        row.id === revision.id ? { ...row, state: 'ACCEPTED' as const, acceptedAt } : row,
+      ),
+    };
+    await persistStateChange(afterDraft, accepted);
+    const afterAccept = await loadWorkspace();
+    const acceptedRow = afterAccept.geometryRevisions.find((row) => row.id === revision.id);
+    expect(acceptedRow?.state).toBe('ACCEPTED');
+    expect(acceptedRow?.acceptedAt).not.toBeNull();
+
+    // The database refuses to rewrite the geometry of an accepted revision, so a stale device
+    // cannot quietly replace the roof the job was measured from.
+    const rewrite: AppState = {
+      ...afterAccept,
+      geometryRevisions: afterAccept.geometryRevisions.map((row) =>
+        row.id === revision.id ? { ...row, outline: [], fingerprint: 'rewritten' } : row,
+      ),
+    };
+    await expect(persistStateChange(afterAccept, rewrite)).rejects.toThrow(/cannot be edited/i);
+    expect((await loadWorkspace()).geometryRevisions.find((row) => row.id === revision.id)?.fingerprint).toBe(
+      revision.fingerprint,
+    );
+  });
+
   it('rolls back the earlier tables when a later record in the same save is refused', async () => {
     const before = await loadWorkspace();
     const beforeFingerprint = stateFingerprint(before);
@@ -478,6 +565,84 @@ run('persistence over the real API', () => {
     expect(after.customers.some((row) => row.id === customerWithJobs!.id)).toBe(true);
     expect(after.jobs.find((row) => row.id === updatedJob.id)?.notes).toBe(updatedJob.notes);
     expect(stateFingerprint(after)).toBe(beforeFingerprint);
+  });
+
+  it('keeps a verified product, its earlier revision and the calculation that used it', async () => {
+    const state = await loadWorkspace();
+    const seeded = state.catalogue.find((profile) => profile.id === 'cat-syn-1');
+    expect(seeded?.sourceType).toBe('SYNTHETIC');
+    expect(seeded?.archivedAt).toBeNull();
+    expect(seeded?.verifiedAt).toBeNull();
+
+    const verifiedProfile: CatalogueProfile = {
+      ...seeded!,
+      id: 'f0f0f0f0-1111-4111-8111-000000000001',
+      manufacturer: 'Integration Example Roofing',
+      name: 'Integration Corrugated 0.42',
+      verificationState: 'VERIFIED',
+      priceBasis: 'ENTERED',
+      sourceType: 'REAL',
+      sourceDocument: 'Integration installation manual',
+      sourceRevision: 'Rev 4',
+      verifiedAt: stamp,
+      verifiedBy: 'Integration operator',
+      revision: '2',
+    };
+
+    const supersededRevision: CatalogueRevision = {
+      id: 'f0f0f0f0-2222-4111-8111-000000000001',
+      profileId: verifiedProfile.id,
+      revision: '1',
+      supersededAt: stamp,
+      supersededByRevision: '2',
+      spec: { ...specificationOf(verifiedProfile), effectiveCoverMm: 760 },
+    };
+
+    const snapshot: CalcSnapshot = {
+      id: 'f0f0f0f0-3333-4111-8111-000000000001',
+      jobId: job.id,
+      createdAt: stamp,
+      inputFingerprint: 'catalogue-in',
+      outputFingerprint: 'catalogue-out',
+      engineVersion: 'test',
+      totalSheets: 4,
+      totalSheetLengthMm: 14_400,
+      areaMm2: 43_200_000,
+      blockingIssues: 0,
+      executedIn: 'client',
+      isAuthoritative: true,
+      profileId: verifiedProfile.id,
+      catalogueRevision: '2',
+    };
+
+    const written: AppState = {
+      ...state,
+      catalogue: [...state.catalogue, verifiedProfile],
+      catalogueRevisions: [supersededRevision],
+      snapshots: [snapshot, ...state.snapshots],
+    };
+    await persistStateChange(state, written);
+
+    const reloaded = await loadWorkspace();
+    const stored = reloaded.catalogue.find((profile) => profile.id === verifiedProfile.id);
+    expect(stored?.verificationState).toBe('VERIFIED');
+    expect(stored?.sourceDocument).toBe('Integration installation manual');
+    expect(stored?.verifiedBy).toBe('Integration operator');
+    expect(reloaded.catalogueRevisions).toHaveLength(1);
+    expect(reloaded.catalogueRevisions[0].spec.effectiveCoverMm).toBe(760);
+    expect(reloaded.snapshots.find((row) => row.id === snapshot.id)?.catalogueRevision).toBe('2');
+
+    // A client that tries to rewrite stored history is ignored: the row stays as it was.
+    const tampered: AppState = {
+      ...reloaded,
+      catalogueRevisions: reloaded.catalogueRevisions.map((revision) => ({
+        ...revision,
+        spec: { ...revision.spec, effectiveCoverMm: 9999 },
+      })),
+    };
+    await persistStateChange(reloaded, tampered);
+    const afterTamper = await loadWorkspace();
+    expect(afterTamper.catalogueRevisions[0].spec.effectiveCoverMm).toBe(760);
   });
 
   it('refuses anonymous access to the same tables', async () => {

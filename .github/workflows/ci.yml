@@ -10,8 +10,9 @@
 name: CI
 
 on:
+  # Every pull request, whatever it targets: stacked pull requests (a feature branch
+  # based on another feature branch) must get the same checks as one based on main.
   pull_request:
-    branches: [main]
   push:
     branches: [main]
   workflow_dispatch:
@@ -88,6 +89,25 @@ jobs:
       - *bootstrap
       - name: Audit production and development dependencies
         run: npm audit --audit-level=high
+
+  ai-service:
+    name: ai service tests
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - name: Fetch the commit
+        run: |
+          git init --quiet repo
+          cd repo
+          git remote add origin "https://x-access-token:${{ github.token }}@github.com/${{ github.repository }}.git"
+          git fetch --quiet --depth 1 origin "${{ github.event.pull_request.head.sha || github.sha }}"
+          git checkout --quiet FETCH_HEAD
+      - name: Show the interpreter
+        run: python3 --version
+      # Standard library only: no pip install, so the job cannot fail on a network blip.
+      - name: Geometry and contract tests
+        working-directory: repo
+        run: python3 -m unittest discover -s ai-service/tests -t ai-service -v
 
   automation-controller:
     name: automation controller tests

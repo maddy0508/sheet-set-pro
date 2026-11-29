@@ -20,10 +20,50 @@ import type {
 } from './types';
 import { createInitialState } from './seed';
 import { isSupabaseConfigured } from '@/lib/supabase';
-import { loadWorkspace, persistStateChange } from './remote';
+import { buildSavePayload, loadWorkspace, sendSavePayload } from './remote';
+import {
+  browserStore,
+  describeFailure,
+  drainOutbox,
+  enqueue,
+  isNetworkFailure,
+  isOnline,
+  readCache,
+  readOutbox,
+  writeCache,
+} from './offline';
+import type { SavePayload } from './offline';
+import { DEFAULT_GUTTER_OVERHANG_MM } from '@/domain/overhang';
+import {
+  CatalogueError,
+  applyCatalogueEdit,
+  archiveProfile,
+  catalogueReferences,
+  deriveVerificationState,
+  isOrderGrade,
+  revokeVerification,
+  specificationOf,
+  stampCatalogueRevision,
+  verifyProfile,
+} from '@/domain/catalogue';
 import { computeTotals } from '@/domain/pricing';
 import { checkAllocation, checkInvoiceVoid, checkPaymentAmount, decideGst } from '@/domain/commercial';
-import { fingerprint } from '@/domain/units';
+import { fingerprint, formatAreaM2 } from '@/domain/units';
+import {
+  GeometryRevisionError,
+  acceptRevision,
+  buildRevision,
+  nextRevisionNumber,
+  stampGeometryRevision,
+  type GeometryProvenance,
+  type GeometryRevision,
+} from '@/domain/geometryRevision';
+import type { AiProposal } from '@/domain/geometryRevision';
+import { bindApproval, checkRelease, clearApproval, releaseInputsFor } from '@/domain/release';
+import type { AffineTransform } from '@/domain/geo';
+import type { AnalysisResult } from '@/data/aiService';
+import type { OutlinePoint } from '@/domain/outline';
+import type { PlaneDraft } from '@/domain/roofPlanes';
 import {
   currentInvoiceQuote,
   geometryApprovalFingerprint,
@@ -36,8 +76,10 @@ import {
 import { planRunMm } from '@/domain/roof3d';
 import { captureInvoiceSnapshot, captureQuoteSnapshot } from '@/lib/document';
 import type { EvidenceKind, FlashingKind, MeasurementGrade, SourceType } from '@/domain/types';
-import type { Flashing } from './types';
+import type { Flashing, SupplierExport, SupplierExportFormat } from './types';
+import type { SupplierOrder } from '@/domain/supplier';
 import { normaliseTimestamp } from '@/lib/time';
+import { restoreBlocker } from '@/lib/backup';
 
 const STORAGE_KEY = 'sheet-set-pro.state.v1';
 
@@ -47,13 +89,40 @@ const uid = () =>
     : `id-${Date.now()}-${Math.random().toString(16).slice(2)}`;
 const nowIso = () => new Date().toISOString();
 
+/**
+ * An AI analysis on its way from the aerial tab to the outline editor.
+ *
+ * It is held in memory only: the analysis describes an image, not the workspace, and it stops
+ * being meaningful the moment the operator leaves the job. Geometry is what gets saved, once
+ * the operator has made it.
+ */
+export type StagedAerialOutline = {
+  jobId: string;
+  analysis: AnalysisResult;
+  candidateId: string;
+  transform: AffineTransform;
+  imageRef: string | null;
+};
+
+/**
+ * Give a workspace stored before a field existed that field's default. Additive only: an
+ * existing value is never replaced, and nothing is written until the operator next saves.
+ */
+function normalise(state: AppState): AppState {
+  return {
+    ...state,
+    jobs: state.jobs.map((job) => ({ ...job, gutterOverhangMm: job.gutterOverhangMm ?? DEFAULT_GUTTER_OVERHANG_MM })),
+    planes: state.planes.map((plane) => ({ ...plane, eaveOverhangMm: plane.eaveOverhangMm ?? null })),
+  };
+}
+
 function load(): AppState {
   try {
     const raw = localStorage.getItem(STORAGE_KEY);
     if (!raw) return createInitialState();
     const parsed = JSON.parse(raw) as AppState;
     if (!parsed || parsed.version !== 1) return createInitialState();
-    return parsed;
+    return normalise(parsed);
   } catch {
     return createInitialState();
   }
@@ -105,7 +174,10 @@ export type Actions = {
     },
   ) => void;
   deactivateMeasurement: (id: string) => void;
-  saveProfile: (profile: CatalogueProfile) => void;
+  saveProfile: (profile: CatalogueProfile) => { ok: boolean; message?: string };
+  verifyCatalogueProfile: (profileId: string, input: { verifiedBy: string }) => { ok: boolean; message?: string };
+  revokeCatalogueVerification: (profileId: string) => void;
+  setCatalogueArchived: (profileId: string, archived: boolean) => void;
   saveEstimate: (jobId: string, lines: DocLine[], marginBp: number, labourCents: number) => Estimate;
   /** Saves a new estimate revision from a stale quote's line structure at the current geometry. */
   repriceQuote: (
@@ -127,14 +199,52 @@ export type Actions = {
   ) => { ok: boolean; message?: string };
   allocatePayment: (paymentId: string, invoiceId: string, amountCents: number) => { ok: boolean; message?: string };
   recordSnapshot: (snapshot: Omit<CalcSnapshot, 'id' | 'createdAt'>) => void;
+  stageAerialOutline: (staged: StagedAerialOutline) => void;
+  takeStagedAerialOutline: (jobId: string) => StagedAerialOutline | null;
+  saveGeometryRevision: (
+    jobId: string,
+    input: {
+      outline: OutlinePoint[];
+      planes: PlaneDraft[];
+      provenance: GeometryProvenance;
+      aiProposal: AiProposal | null;
+      operatorEdits: number;
+      featureOverrides?: { key: string; kind: string }[];
+    },
+  ) => { ok: boolean; message?: string; revision?: GeometryRevision };
+  acceptGeometryRevision: (revisionId: string) => { ok: boolean; message?: string };
+  deleteGeometryDraft: (revisionId: string) => { ok: boolean; message?: string };
+  /** Refused when the calculation no longer matches the roof the job is measured from. */
+  recordSupplierExport: (
+    jobId: string,
+    order: SupplierOrder,
+    adapter: string,
+    format: SupplierExportFormat,
+  ) => { ok: boolean; record?: SupplierExport; blockers: string[] };
+  restoreWorkspace: (state: AppState) => { ok: boolean; message?: string };
   resetWorkspace: () => void;
   loadSampleJob: () => void;
 };
 
 /** Provenance is captured with the document, so it must reflect the job's own profile. */
+function profileFor(state: AppState, job: Job): CatalogueProfile | undefined {
+  return state.catalogue.find((candidate) => candidate.id === job.profileId);
+}
+
 function isCatalogueVerified(state: AppState, job: Job): boolean {
-  const profile = state.catalogue.find((candidate) => candidate.id === job.profileId);
-  return profile?.verificationState === 'VERIFIED';
+  const profile = profileFor(state, job);
+  return profile ? isOrderGrade(profile) : false;
+}
+
+function catalogueRevisionFor(state: AppState, job: Job): string | null {
+  return profileFor(state, job)?.revision ?? null;
+}
+
+/** A new job starts on the best product the business already has on file. */
+function defaultProfileId(state: AppState): string | null {
+  const usable = state.catalogue.filter((profile) => profile.archivedAt === null);
+  const verified = usable.find((profile) => isOrderGrade(profile));
+  return (verified ?? usable[0])?.id ?? null;
 }
 
 function buildEstimate(
@@ -171,6 +281,12 @@ export type SyncState = {
   status: 'loading' | 'ready' | 'saving' | 'error';
   error: string | null;
   lastSavedAt: string | null;
+  /** The device has no connection, so the screen is showing the saved copy. */
+  offline: boolean;
+  /** Changes accepted on this device that have not reached the database yet. */
+  pending: number;
+  /** When the device copy was last written. */
+  savedCopyAt: string | null;
 };
 
 type StoreValue = {
@@ -191,25 +307,66 @@ function emptyState(): AppState {
     ...base,
     company: { ...base.company, id: '' },
     catalogue: [],
+    catalogueRevisions: [],
     activity: [],
   };
 }
 
+type Boot = { state: AppState; sync: SyncState };
+
+/**
+ * The device copy is shown immediately, so a job opened in a roof cavity or a
+ * basement does not wait for a connection that is not there. The database is
+ * still read in the background and replaces it when it answers.
+ */
+function bootState(): Boot {
+  if (!isSupabaseConfigured) {
+    return {
+      state: load(),
+      sync: {
+        mode: 'local',
+        status: 'ready',
+        error: null,
+        lastSavedAt: null,
+        offline: false,
+        pending: 0,
+        savedCopyAt: null,
+      },
+    };
+  }
+
+  const store = browserStore();
+  const cached = readCache(store);
+  const pending = readOutbox(store).length;
+
+  return {
+    state: cached ? cached.state : emptyState(),
+    sync: {
+      mode: 'remote',
+      status: cached ? 'ready' : 'loading',
+      error: null,
+      lastSavedAt: null,
+      offline: !isOnline(),
+      pending,
+      savedCopyAt: cached?.savedAt ?? null,
+    },
+  };
+}
+
 export function AppStoreProvider({ children }: { children: ReactNode }) {
-  const [state, applyState] = useState<AppState>(() => (isSupabaseConfigured ? emptyState() : load()));
+  const stagedAerial = useRef<StagedAerialOutline | null>(null);
+  const [boot] = useState(bootState);
+  const [state, applyState] = useState<AppState>(boot.state);
   const stateRef = useRef(state);
   stateRef.current = state;
 
-  const [sync, setSync] = useState<SyncState>(() => ({
-    mode: isSupabaseConfigured ? 'remote' : 'local',
-    status: isSupabaseConfigured ? 'loading' : 'ready',
-    error: null,
-    lastSavedAt: null,
-  }));
+  const [sync, setSync] = useState<SyncState>(boot.sync);
 
   const [reloadToken, setReloadToken] = useState(0);
   const writeSequence = useRef(0);
   const writeQueue = useRef<Promise<void>>(Promise.resolve());
+  const deviceStore = useRef(browserStore());
+  const draining = useRef(false);
 
   useEffect(() => {
     if (isSupabaseConfigured) return;
@@ -220,17 +377,96 @@ export function AppStoreProvider({ children }: { children: ReactNode }) {
     }
   }, [state]);
 
+  /** Replays queued changes oldest first; stops at the first transport failure. */
+  const drain = useCallback(async () => {
+    const store = deviceStore.current;
+    if (!isSupabaseConfigured || !store || draining.current) return;
+    if (readOutbox(store).length === 0) return;
+
+    draining.current = true;
+    setSync((current) => ({ ...current, status: 'saving', error: null }));
+    try {
+      const outcome = await drainOutbox(store, sendSavePayload);
+      const savedAt = writeCache(store, stateRef.current);
+
+      if (outcome.refusals.length > 0) {
+        const detail = outcome.refusals.map((refusal) => `${refusal.label}: ${refusal.reason}`).join(' ');
+        setSync((current) => ({
+          ...current,
+          status: 'error',
+          error: `The database refused a queued change. ${detail}`,
+          pending: outcome.remaining.length,
+          offline: outcome.offline,
+          savedCopyAt: savedAt ?? current.savedCopyAt,
+        }));
+        // Nothing is left to replay: show what the database really holds.
+        if (outcome.remaining.length === 0) {
+          loadWorkspace()
+            .then((loaded) => {
+              stateRef.current = loaded;
+              applyState(loaded);
+            })
+            .catch(() => undefined);
+        }
+        return;
+      }
+
+      if (outcome.offline) {
+        setSync((current) => ({
+          ...current,
+          status: 'ready',
+          error: null,
+          offline: true,
+          pending: outcome.remaining.length,
+          savedCopyAt: savedAt ?? current.savedCopyAt,
+        }));
+        return;
+      }
+
+      const lastSavedAt = new Date().toISOString();
+      setSync((current) => ({
+        ...current,
+        status: 'ready',
+        error: null,
+        offline: false,
+        pending: 0,
+        lastSavedAt,
+        savedCopyAt: savedAt ?? current.savedCopyAt,
+      }));
+    } finally {
+      draining.current = false;
+    }
+  }, []);
+
   useEffect(() => {
     if (!isSupabaseConfigured) return;
     let cancelled = false;
-    setSync((current) => ({ ...current, status: 'loading', error: null }));
+    // A device copy is already on screen: refreshing must not blank it.
+    setSync((current) =>
+      current.savedCopyAt ? { ...current, error: null } : { ...current, status: 'loading', error: null },
+    );
 
     loadWorkspace()
       .then((loaded) => {
         if (cancelled) return;
+        const queued = readOutbox(deviceStore.current);
+        if (queued.length > 0) {
+          // Queued changes are newer than the database and are replayed next.
+          setSync((current) => ({ ...current, status: 'ready', error: null, offline: !isOnline(), pending: queued.length }));
+          void drain();
+          return;
+        }
         stateRef.current = loaded;
         applyState(loaded);
-        setSync((current) => ({ ...current, status: 'ready', error: null }));
+        const savedAt = writeCache(deviceStore.current, loaded);
+        setSync((current) => ({
+          ...current,
+          status: 'ready',
+          error: null,
+          offline: !isOnline(),
+          pending: 0,
+          savedCopyAt: savedAt ?? current.savedCopyAt,
+        }));
         // A browser that previously ran in local mode still holds a device-only copy.
         // Once the shared workspace has answered, that copy is stale and unmanaged.
         try {
@@ -241,60 +477,159 @@ export function AppStoreProvider({ children }: { children: ReactNode }) {
       })
       .catch((error: unknown) => {
         if (cancelled) return;
+        const cached = readCache(deviceStore.current);
+        if (cached && isNetworkFailure(error)) {
+          // Offline with a device copy is a working state, not an error.
+          setSync((current) => ({
+            ...current,
+            status: 'ready',
+            error: null,
+            offline: true,
+            savedCopyAt: cached.savedAt,
+            pending: readOutbox(deviceStore.current).length,
+          }));
+          return;
+        }
         setSync((current) => ({
           ...current,
           status: 'error',
-          error: error instanceof Error ? error.message : String(error),
+          error: describeFailure(error),
+          offline: isNetworkFailure(error),
         }));
       });
 
     return () => {
       cancelled = true;
     };
-  }, [reloadToken]);
+  }, [drain, reloadToken]);
+
+  useEffect(() => {
+    if (!isSupabaseConfigured) return;
+    const handleOnline = () => {
+      setSync((current) => ({ ...current, offline: false }));
+      void drain();
+    };
+    const handleOffline = () => setSync((current) => ({ ...current, offline: true }));
+    window.addEventListener('online', handleOnline);
+    window.addEventListener('offline', handleOffline);
+    return () => {
+      window.removeEventListener('online', handleOnline);
+      window.removeEventListener('offline', handleOffline);
+    };
+  }, [drain]);
+
+  useEffect(() => {
+    // Retrying on a timer covers a database that was briefly unreachable while the
+    // device stayed online; a browser that goes offline resumes on the online event.
+    if (!isSupabaseConfigured || sync.pending === 0) return;
+    const timer = window.setInterval(() => void drain(), 15_000);
+    return () => window.clearInterval(timer);
+  }, [drain, sync.pending]);
 
   /**
-   * Applies a change immediately, then writes it. A rejected write restores the
-   * previous state and says so: the operator never sees a save that did not happen.
+   * Sends one change: straight to the database when it is reachable and nothing
+   * is already waiting, otherwise appended to the queue so order is preserved.
    */
-  const commit = useCallback((updater: (previous: AppState) => AppState) => {
-    const before = stateRef.current;
-    const after = updater(before);
-    if (after === before) return;
+  const deliver = useCallback(async (before: AppState, payload: SavePayload, ticket: number) => {
+    const store = deviceStore.current;
+    const queued = readOutbox(store);
+    const online = isOnline();
 
-    stateRef.current = after;
-    applyState(after);
+    if (queued.length > 0 || !online) {
+      const queue = enqueue(store, payload);
+      const savedAt = writeCache(store, stateRef.current);
+      setSync((current) => ({
+        ...current,
+        status: 'ready',
+        error: null,
+        offline: !online,
+        pending: queue.length,
+        savedCopyAt: savedAt ?? current.savedCopyAt,
+      }));
+      return;
+    }
 
-    if (!isSupabaseConfigured) return;
+    try {
+      await sendSavePayload(payload);
+      const savedAt = writeCache(store, stateRef.current);
+      setSync((current) =>
+        ticket === writeSequence.current
+          ? {
+              ...current,
+              status: 'ready',
+              error: null,
+              offline: false,
+              pending: 0,
+              lastSavedAt: new Date().toISOString(),
+              savedCopyAt: savedAt ?? current.savedCopyAt,
+            }
+          : current,
+      );
+    } catch (error) {
+      if (isNetworkFailure(error)) {
+        // The change is kept on this device and sent when the connection returns.
+        const queue = enqueue(store, payload);
+        const savedAt = writeCache(store, stateRef.current);
+        setSync((current) => ({
+          ...current,
+          status: 'ready',
+          error: null,
+          offline: true,
+          pending: queue.length,
+          savedCopyAt: savedAt ?? current.savedCopyAt,
+        }));
+        return;
+      }
 
-    const ticket = ++writeSequence.current;
-    setSync((current) => ({ ...current, status: 'saving', error: null }));
-
-    writeQueue.current = writeQueue.current
-      .then(() => persistStateChange(before, after))
-      .then(() => {
-        if (ticket !== writeSequence.current) return;
-        setSync((current) => ({ ...current, status: 'ready', lastSavedAt: new Date().toISOString() }));
-      })
-      .catch((error: unknown) => {
-        if (ticket === writeSequence.current) {
-          stateRef.current = before;
-          applyState(before);
-        }
-        const message = error instanceof Error ? error.message : String(error);
-        setSync((current) => ({ ...current, status: 'error', error: message }));
-        // The save is one transaction, so nothing was written; re-read anyway so the
-        // screen shows what the database holds rather than what we hoped it held.
-        loadWorkspace()
-          .then((loaded) => {
-            stateRef.current = loaded;
-            applyState(loaded);
-          })
-          .catch(() => undefined);
-      });
+      if (ticket === writeSequence.current) {
+        stateRef.current = before;
+        applyState(before);
+      }
+      setSync((current) => ({ ...current, status: 'error', error: describeFailure(error) }));
+      // The save is one transaction, so nothing was written; re-read anyway so the
+      // screen shows what the database holds rather than what we hoped it held.
+      loadWorkspace()
+        .then((loaded) => {
+          stateRef.current = loaded;
+          applyState(loaded);
+        })
+        .catch(() => undefined);
+    }
   }, []);
 
-  const retry = useCallback(() => setReloadToken((token) => token + 1), []);
+  /**
+   * Applies a change immediately, then writes it. A transport failure keeps the
+   * change and queues it; a refusal restores the previous state and says so, so
+   * the operator never sees a save that did not happen.
+   */
+  const commit = useCallback(
+    (updater: (previous: AppState) => AppState) => {
+      const before = stateRef.current;
+      const after = updater(before);
+      if (after === before) return;
+
+      stateRef.current = after;
+      applyState(after);
+
+      if (!isSupabaseConfigured) return;
+
+      const payload = buildSavePayload(before, after);
+      if (!payload) return;
+
+      const ticket = ++writeSequence.current;
+      setSync((current) => ({ ...current, status: 'saving', error: null }));
+
+      writeQueue.current = writeQueue.current
+        .then(() => deliver(before, payload, ticket))
+        .catch(() => undefined);
+    },
+    [deliver],
+  );
+
+  const retry = useCallback(() => {
+    void drain();
+    setReloadToken((token) => token + 1);
+  }, [drain]);
   const dismissError = useCallback(() => setSync((current) => ({ ...current, status: 'ready', error: null })), []);
 
   const actions = useMemo<Actions>(() => {
@@ -383,12 +718,18 @@ export function AppStoreProvider({ children }: { children: ReactNode }) {
           status: (input.status ?? existing?.status ?? 'draft') as Job['status'],
           notes: input.notes ?? existing?.notes ?? '',
           sourceType: (input.sourceType ?? existing?.sourceType ?? 'REAL') as SourceType,
-          profileId: input.profileId ?? existing?.profileId ?? stateRef.current.catalogue[0]?.id ?? null,
+          profileId: input.profileId ?? existing?.profileId ?? defaultProfileId(stateRef.current),
+          gutterOverhangMm:
+            input.gutterOverhangMm ?? existing?.gutterOverhangMm ?? DEFAULT_GUTTER_OVERHANG_MM,
           crsEpsg: input.crsEpsg ?? existing?.crsEpsg ?? null,
           operatorApproved: input.operatorApproved ?? existing?.operatorApproved ?? false,
           operatorApprovedAt: input.operatorApprovedAt ?? existing?.operatorApprovedAt ?? null,
           operatorApprovedFingerprint:
             input.operatorApprovedFingerprint ?? existing?.operatorApprovedFingerprint ?? null,
+          operatorApprovedRevisionId: existing?.operatorApprovedRevisionId ?? null,
+          operatorApprovedSnapshotId: existing?.operatorApprovedSnapshotId ?? null,
+          colour: input.colour ?? existing?.colour ?? null,
+          requiredBy: input.requiredBy ?? existing?.requiredBy ?? null,
           createdAt: existing?.createdAt ?? nowIso(),
           updatedAt: nowIso(),
         };
@@ -402,11 +743,13 @@ export function AppStoreProvider({ children }: { children: ReactNode }) {
 
       updateJob: (id, patch) => {
         // Approval is a statement about one geometry, so it is only ever set by
-        // approveGeometry, which records the fingerprint it applied to.
+        // approveGeometry, which records the fingerprint, revision and calculation it applied to.
         const safe = { ...patch };
         delete safe.operatorApproved;
         delete safe.operatorApprovedAt;
         delete safe.operatorApprovedFingerprint;
+        delete safe.operatorApprovedRevisionId;
+        delete safe.operatorApprovedSnapshotId;
         commit((prev) => ({
           ...prev,
           jobs: prev.jobs.map((j) => (j.id === id ? { ...j, ...safe, updatedAt: nowIso() } : j)),
@@ -421,28 +764,19 @@ export function AppStoreProvider({ children }: { children: ReactNode }) {
         if (planes.length === 0) {
           return { ok: false, message: 'Capture at least one roof plane before recording approval.' };
         }
-        const geometryFingerprint = geometryApprovalFingerprint(planes);
         const at = nowIso();
+        let note = 'Operator approval recorded.';
         commit((prev) => ({
           ...prev,
-          jobs: prev.jobs.map((j) =>
-            j.id === jobId
-              ? {
-                  ...j,
-                  operatorApproved: true,
-                  operatorApprovedAt: at,
-                  operatorApprovedFingerprint: geometryFingerprint,
-                  updatedAt: at,
-                }
-              : j,
-          ),
-          activity: withActivity(
-            prev,
-            'job.approval.recorded',
-            'job',
-            jobId,
-            `Roof revision ${geometryFingerprint.slice(0, 12)} approved by the operator (${planes.length} plane${planes.length === 1 ? '' : 's'}).`,
-          ),
+          jobs: prev.jobs.map((j) => {
+            if (j.id !== jobId) return j;
+            const bound = bindApproval({ ...j, updatedAt: at }, prev, at);
+            note = bound.operatorApprovedRevisionId
+              ? `Roof revision ${bound.operatorApprovedRevisionId.slice(0, 8)} approved by the operator (${planes.length} plane${planes.length === 1 ? '' : 's'}).`
+              : 'Approved with no accepted roof geometry: release stays blocked until a revision is accepted.';
+            return bound;
+          }),
+          activity: withActivity(prev, 'job.approval.recorded', 'job', jobId, note),
         }));
         return { ok: true };
       },
@@ -455,17 +789,7 @@ export function AppStoreProvider({ children }: { children: ReactNode }) {
             : 'Operator approval withdrawn.';
           return {
             ...prev,
-            jobs: prev.jobs.map((j) =>
-              j.id === jobId
-                ? {
-                    ...j,
-                    operatorApproved: false,
-                    operatorApprovedAt: null,
-                    operatorApprovedFingerprint: null,
-                    updatedAt: nowIso(),
-                  }
-                : j,
-            ),
+            jobs: prev.jobs.map((j) => (j.id === jobId ? clearApproval(j, nowIso()) : j)),
             activity: withActivity(prev, 'job.approval.withdrawn', 'job', jobId, detail),
           };
         }),
@@ -560,14 +884,119 @@ export function AppStoreProvider({ children }: { children: ReactNode }) {
           ),
         })),
 
-      saveProfile: (profile) =>
+      saveProfile: (profile) => {
+        const current = stateRef.current;
+        const existing = current.catalogue.find((candidate) => candidate.id === profile.id);
+
+        if (!existing) {
+          const created: CatalogueProfile = {
+            ...profile,
+            revision: profile.revision || '1',
+            archivedAt: null,
+            verificationState: deriveVerificationState(profile),
+          };
+          commit((prev) => ({
+            ...prev,
+            catalogue: [...prev.catalogue, created],
+            activity: withActivity(
+              prev,
+              'catalogue.created',
+              'catalogue',
+              created.id,
+              `${created.name} added as an unverified record.`,
+            ),
+          }));
+          return { ok: true };
+        }
+
+        const references = catalogueReferences(existing.id, current);
+        const isReferenced = references.jobs.length > 0 || references.calculations.length > 0;
+        const changes = specificationOf(profile);
+        try {
+          const { profile: saved, superseded } = applyCatalogueEdit(existing, changes, {
+            now: nowIso(),
+            isReferenced,
+            makeRevisionId: uid,
+          });
+          if (saved === existing) return { ok: true };
+          commit((prev) => ({
+            ...prev,
+            catalogue: prev.catalogue.map((candidate) => (candidate.id === saved.id ? saved : candidate)),
+            catalogueRevisions: superseded ? [...prev.catalogueRevisions, superseded] : prev.catalogueRevisions,
+            activity: withActivity(
+              prev,
+              superseded ? 'catalogue.revised' : 'catalogue.updated',
+              'catalogue',
+              saved.id,
+              superseded
+                ? `${saved.name}: revision ${superseded.revision} kept, revision ${saved.revision} saved and awaiting verification.`
+                : `${saved.name} updated.`,
+            ),
+          }));
+          return { ok: true };
+        } catch (error) {
+          if (error instanceof CatalogueError) return { ok: false, message: error.message };
+          throw error;
+        }
+      },
+
+      verifyCatalogueProfile: (profileId, input) => {
+        const current = stateRef.current;
+        const existing = current.catalogue.find((candidate) => candidate.id === profileId);
+        if (!existing) return { ok: false, message: 'That product is no longer in the catalogue.' };
+        let verified: CatalogueProfile;
+        try {
+          verified = verifyProfile(existing, { verifiedAt: nowIso(), verifiedBy: input.verifiedBy });
+        } catch (error) {
+          if (error instanceof CatalogueError) return { ok: false, message: error.message };
+          throw error;
+        }
         commit((prev) => ({
           ...prev,
-          catalogue: prev.catalogue.some((p) => p.id === profile.id)
-            ? prev.catalogue.map((p) => (p.id === profile.id ? profile : p))
-            : [...prev.catalogue, profile],
-          activity: withActivity(prev, 'catalogue.updated', 'catalogue', profile.id, profile.name),
-        })),
+          catalogue: prev.catalogue.map((candidate) => (candidate.id === verified.id ? verified : candidate)),
+          activity: withActivity(
+            prev,
+            'catalogue.verified',
+            'catalogue',
+            verified.id,
+            `${verified.name} revision ${verified.revision} verified against “${verified.sourceDocument}” by ${verified.verifiedBy}.`,
+          ),
+        }));
+        return { ok: true };
+      },
+
+      revokeCatalogueVerification: (profileId) => {
+        commit((prev) => ({
+          ...prev,
+          catalogue: prev.catalogue.map((candidate) =>
+            candidate.id === profileId ? revokeVerification(candidate) : candidate,
+          ),
+          activity: withActivity(
+            prev,
+            'catalogue.verification.withdrawn',
+            'catalogue',
+            profileId,
+            'Verification withdrawn; the record stays on file.',
+          ),
+        }));
+      },
+
+      setCatalogueArchived: (profileId, archived) => {
+        const at = archived ? nowIso() : null;
+        commit((prev) => ({
+          ...prev,
+          catalogue: prev.catalogue.map((candidate) =>
+            candidate.id === profileId ? archiveProfile(candidate, at) : candidate,
+          ),
+          activity: withActivity(
+            prev,
+            archived ? 'catalogue.archived' : 'catalogue.restored',
+            'catalogue',
+            profileId,
+            archived ? 'Product archived; it can no longer be chosen for new work.' : 'Product restored.',
+          ),
+        }));
+      },
 
       saveEstimate: (jobId, lines, marginBp, labourCents) => {
         const estimate = buildEstimate(stateRef.current, jobId, lines, marginBp, labourCents);
@@ -654,6 +1083,7 @@ export function AppStoreProvider({ children }: { children: ReactNode }) {
             customer: prev.customers.find((c) => c.id === job.customerId),
             company: prev.company,
             catalogueVerified: isCatalogueVerified(prev, job),
+            catalogueRevision: catalogueRevisionFor(prev, job),
           });
           const quote: Quote = { ...draft, snapshot, fingerprint: snapshot.fingerprint };
           return {
@@ -807,6 +1237,7 @@ export function AppStoreProvider({ children }: { children: ReactNode }) {
             customer: prev.customers.find((c) => c.id === job.customerId),
             company: prev.company,
             catalogueVerified: isCatalogueVerified(prev, job),
+            catalogueRevision: catalogueRevisionFor(prev, job),
           });
           const issued: Invoice = { ...drafted, snapshot, fingerprint: snapshot.fingerprint };
           return {
@@ -884,8 +1315,193 @@ export function AppStoreProvider({ children }: { children: ReactNode }) {
       recordSnapshot: (snapshot) =>
         commit((prev) => ({
           ...prev,
-          snapshots: [{ ...snapshot, id: uid(), createdAt: nowIso() }, ...prev.snapshots].slice(0, 200),
+          snapshots: [
+            {
+              ...stampCatalogueRevision(
+                stampGeometryRevision(snapshot, prev.geometryRevisions),
+                prev.jobs,
+                prev.catalogue,
+              ),
+              id: uid(),
+              createdAt: nowIso(),
+            },
+            ...prev.snapshots,
+          ].slice(0, 200),
         })),
+
+      stageAerialOutline: (staged) => {
+        stagedAerial.current = staged;
+      },
+
+      takeStagedAerialOutline: (jobId) => {
+        const staged = stagedAerial.current;
+        if (!staged || staged.jobId !== jobId) return null;
+        stagedAerial.current = null;
+        return staged;
+      },
+
+      saveGeometryRevision: (jobId, input) => {
+        let outcome: { ok: boolean; message?: string; revision?: GeometryRevision } = { ok: true };
+        commit((prev) => {
+          try {
+            const revision = buildRevision({
+              id: uid(),
+              jobId,
+              revision: nextRevisionNumber(prev.geometryRevisions, jobId),
+              outline: input.outline,
+              planes: input.planes,
+              provenance: input.provenance,
+              aiProposal: input.aiProposal,
+              operatorEdits: input.operatorEdits,
+              createdAt: nowIso(),
+              featureOverrides: (input.featureOverrides ?? []) as Parameters<typeof buildRevision>[0]['featureOverrides'],
+            });
+            outcome = { ok: true, revision };
+            return {
+              ...prev,
+              geometryRevisions: [...prev.geometryRevisions, revision],
+              activity: withActivity(
+                prev,
+                'roof.geometry.drafted',
+                'job',
+                jobId,
+                `Geometry revision ${revision.revision} saved: ${revision.readiness.state.toLowerCase()}.`,
+              ),
+            };
+          } catch (error) {
+            outcome = {
+              ok: false,
+              message: error instanceof Error ? error.message : 'The roof geometry could not be saved.',
+            };
+            return prev;
+          }
+        });
+        return outcome;
+      },
+
+      acceptGeometryRevision: (revisionId) => {
+        let outcome: { ok: boolean; message?: string } = { ok: true };
+        commit((prev) => {
+          const target = prev.geometryRevisions.find((revision) => revision.id === revisionId);
+          if (!target) {
+            outcome = { ok: false, message: 'That geometry revision is no longer part of this job.' };
+            return prev;
+          }
+          try {
+            const acceptance = acceptRevision(prev.geometryRevisions, revisionId, { now: nowIso(), makePlaneId: uid });
+            if (acceptance.planes.length === 0) return prev;
+            return {
+              ...prev,
+              geometryRevisions: acceptance.revisions,
+              planes: [...prev.planes.filter((plane) => plane.jobId !== target.jobId), ...acceptance.planes],
+              // The approval named the geometry it reviewed. New geometry is not approved geometry.
+              jobs: prev.jobs.map((job) =>
+                job.id === target.jobId ? clearApproval(job, nowIso()) : job,
+              ),
+              activity: withActivity(
+                prev,
+                'roof.geometry.accepted',
+                'job',
+                target.jobId,
+                `Geometry revision ${target.revision} accepted: ${target.metrics.planeCount} plane${
+                  target.metrics.planeCount === 1 ? '' : 's'
+                }, ${formatAreaM2(target.metrics.slopeAreaMm2)} of roof.`,
+              ),
+            };
+          } catch (error) {
+            outcome = {
+              ok: false,
+              message:
+                error instanceof GeometryRevisionError || error instanceof Error
+                  ? error.message
+                  : 'The roof geometry could not be accepted.',
+            };
+            return prev;
+          }
+        });
+        return outcome;
+      },
+
+      deleteGeometryDraft: (revisionId) => {
+        let outcome: { ok: boolean; message?: string } = { ok: true };
+        commit((prev) => {
+          const target = prev.geometryRevisions.find((revision) => revision.id === revisionId);
+          if (!target) {
+            outcome = { ok: false, message: 'That geometry revision is no longer part of this job.' };
+            return prev;
+          }
+          // An accepted revision is the record the job was measured from; it is superseded, never deleted.
+          if (target.state !== 'DRAFT') {
+            outcome = { ok: false, message: 'Only a saved draft can be deleted. An accepted revision is kept as the record.' };
+            return prev;
+          }
+          return { ...prev, geometryRevisions: prev.geometryRevisions.filter((revision) => revision.id !== revisionId) };
+        });
+        return outcome;
+      },
+
+      recordSupplierExport: (jobId, order, adapter, format) => {
+        const record: SupplierExport = {
+          id: uid(),
+          jobId,
+          number: order.number,
+          generatedAt: order.generatedAt,
+          adapter,
+          format,
+          status: order.status,
+          bomFingerprint: order.provenance.bomFingerprint,
+          calcInputFingerprint: order.provenance.calcInputFingerprint,
+          calcOutputFingerprint: order.provenance.calcOutputFingerprint,
+          engineVersion: order.provenance.engineVersion,
+          totalSheets: order.provenance.totalSheets,
+          totalSheetLengthMm: order.provenance.totalSheetLengthMm,
+          payload: order,
+          createdAt: nowIso(),
+        };
+        let outcome: { ok: boolean; record?: SupplierExport; blockers: string[] } = { ok: true, record, blockers: [] };
+        commit((prev) => {
+          // Checked inside the commit, against the state being written: geometry accepted a
+          // moment ago cannot slip past a decision taken a moment earlier.
+          const decision = checkRelease(releaseInputsFor(prev, jobId));
+          if (!decision.ok) {
+            outcome = { ok: false, blockers: decision.blockers };
+            return prev;
+          }
+          return {
+            ...prev,
+            supplierExports: [record, ...prev.supplierExports],
+            activity: withActivity(
+              prev,
+              'supplier.exported',
+              'job',
+              record.jobId,
+              `${record.number} (${format.toUpperCase()}, ${record.status.toLowerCase()}).`,
+            ),
+          };
+        });
+        return outcome;
+      },
+
+      restoreWorkspace: (restored) => {
+        const blocker = restoreBlocker(stateRef.current, isSupabaseConfigured ? 'remote' : 'local');
+        if (blocker) return { ok: false, message: blocker };
+        // The backup may come from another installation; the business it belongs to is this one.
+        const next: AppState = {
+          ...restored,
+          company: { ...restored.company, id: stateRef.current.company.id },
+        };
+        commit((prev) => ({
+          ...next,
+          activity: withActivity(
+            { ...prev, activity: next.activity },
+            'workspace.restored',
+            'company',
+            next.company.id,
+            `Workspace restored from a backup of ${next.jobs.length} job(s).`,
+          ),
+        }));
+        return { ok: true };
+      },
 
       resetWorkspace: () => {
         if (isSupabaseConfigured) {
@@ -974,11 +1590,16 @@ export function AppStoreProvider({ children }: { children: ReactNode }) {
                 status: 'measured',
                 notes: 'SYNTHETIC demonstration job. Not a real customer or roof.',
                 sourceType: 'SYNTHETIC',
-                profileId: prev.catalogue[0]?.id ?? null,
+                profileId: defaultProfileId(prev),
+                gutterOverhangMm: DEFAULT_GUTTER_OVERHANG_MM,
                 crsEpsg: 7855,
                 operatorApproved: false,
                 operatorApprovedAt: null,
                 operatorApprovedFingerprint: null,
+                operatorApprovedRevisionId: null,
+                operatorApprovedSnapshotId: null,
+                colour: 'Monument (SYNTHETIC)',
+                requiredBy: null,
                 createdAt: stamp,
                 updatedAt: stamp,
               },

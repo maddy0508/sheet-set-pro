@@ -1,3 +1,6 @@
+import type { GeometryRevision } from '@/domain/geometryRevision';
+import type { SupplierOrder } from '@/domain/supplier';
+
 import type { EvidenceKind, FlashingKind, MeasurementGrade, PlaneGeometry, SourceType } from '@/domain/types';
 
 export type Id = string;
@@ -13,6 +16,11 @@ export type Company = {
   address: string | null;
   email: string | null;
   phone: string | null;
+  /** Who a material order is sent to. Null until the operator records it. */
+  supplierName: string | null;
+  supplierEmail: string | null;
+  supplierAccount: string | null;
+  supplierNotes: string | null;
   labourRateCentsPerM2: number;
   /** What an installed square metre costs the business. Null until the operator records it. */
   labourCostCentsPerM2: number | null;
@@ -59,6 +67,22 @@ export type Job = {
   operatorApprovedAt: string | null;
   /** Fingerprint of the roof geometry the operator approved. */
   operatorApprovedFingerprint: string | null;
+  /**
+   * The exact geometry revision and calculation the approval was given for. Together with the
+   * fingerprint these are the whole approval: one without the others authorises nothing.
+   */
+  operatorApprovedRevisionId: string | null;
+  operatorApprovedSnapshotId: string | null;
+  /**
+   * Gutter overhang for this job, in millimetres of horizontal projection. Sheets run past
+   * the eave by this much, so the sheeted area and sheet lengths include it. A plane can
+   * override it where an edge differs.
+   */
+  gutterOverhangMm: number;
+  /** Roof colour the customer chose. Null until recorded: a colour is never assumed. */
+  colour: string | null;
+  /** Date the material is needed on site. Null until recorded. */
+  requiredBy: string | null;
   createdAt: string;
   updatedAt: string;
 };
@@ -97,8 +121,11 @@ export type Measurement = {
   createdAt: string;
 };
 
-export type CatalogueProfile = {
-  id: Id;
+/**
+ * Everything a calculation needs from a roofing product, plus the evidence that the numbers came
+ * from the manufacturer rather than from an estimate. The application never supplies a value here.
+ */
+export type CatalogueSpecification = {
   manufacturer: string;
   name: string;
   material: string;
@@ -112,11 +139,36 @@ export type CatalogueProfile = {
   sheetPriceCentsPerM: number | null;
   fixingPerSheet: number | null;
   flashingGirthMm: number | null;
+  /** Derived from the specification and the evidence; never set by hand. */
   verificationState: 'PLACEHOLDER' | 'PARTIAL' | 'VERIFIED';
   priceBasis: 'SYNTHETIC' | 'ENTERED';
+  /** A synthetic record can never be verified: it is demonstration data, not a manufacturer fact. */
+  sourceType: SourceType;
   sourceNote: string;
-  revision: string;
+  /** Manufacturer document the specification was read from, and its own revision. */
+  sourceDocument: string;
+  sourceRevision: string;
+  /** Set only by an explicit operator verification. Cleared when the specification changes. */
+  verifiedAt: string | null;
+  verifiedBy: string;
   effectiveFrom: string;
+};
+
+export type CatalogueProfile = CatalogueSpecification & {
+  id: Id;
+  revision: string;
+  /** Archived products stay on record and keep their history, but cannot be chosen for new work. */
+  archivedAt: string | null;
+};
+
+/** A specification that has been replaced. Kept verbatim so a calculation can be traced back to it. */
+export type CatalogueRevision = {
+  id: Id;
+  profileId: Id;
+  revision: string;
+  supersededAt: string;
+  supersededByRevision: string;
+  spec: CatalogueSpecification;
 };
 
 export type DocLine = {
@@ -174,7 +226,7 @@ export type DocumentSnapshot = {
   }[];
   totals: { subtotalCents: number; gstCents: number; totalCents: number; gstApplied: boolean; gstRateBp: number };
   notes: string[];
-  provenance: { catalogueVerified: boolean; recordType: SourceType };
+  provenance: { catalogueVerified: boolean; catalogueRevision: string | null; recordType: SourceType };
   fingerprint: string;
 };
 
@@ -258,6 +310,11 @@ export type CalcSnapshot = {
   blockingIssues: number;
   executedIn: 'client' | 'server';
   isAuthoritative: boolean;
+  /** The accepted geometry this calculation was made from, when the job has one. */
+  geometryRevisionId?: string | null;
+  /** The product and its catalogue revision this calculation priced against. */
+  profileId?: string | null;
+  catalogueRevision?: string | null;
 };
 
 export type ActivityEvent = {
@@ -267,6 +324,31 @@ export type ActivityEvent = {
   subjectType: 'customer' | 'job' | 'estimate' | 'quote' | 'invoice' | 'payment' | 'catalogue' | 'company';
   subjectId: Id;
   detail: string;
+};
+
+export type SupplierExportFormat = 'pdf' | 'csv';
+
+/**
+ * One supplier order exactly as it was written out. History: never edited, never deleted.
+ * `payload` is the whole order, so the record answers "what did we send?" without
+ * rebuilding it from records that have moved since.
+ */
+export type SupplierExport = {
+  id: Id;
+  jobId: Id;
+  number: string;
+  generatedAt: string;
+  adapter: string;
+  format: SupplierExportFormat;
+  status: 'READY' | 'BLOCKED';
+  bomFingerprint: string;
+  calcInputFingerprint: string | null;
+  calcOutputFingerprint: string | null;
+  engineVersion: string | null;
+  totalSheets: number;
+  totalSheetLengthMm: number;
+  payload: SupplierOrder;
+  createdAt: string;
 };
 
 export type AppState = {
@@ -285,5 +367,8 @@ export type AppState = {
   payments: Payment[];
   allocations: Allocation[];
   snapshots: CalcSnapshot[];
+  supplierExports: SupplierExport[];
+  geometryRevisions: GeometryRevision[];
+  catalogueRevisions: CatalogueRevision[];
   activity: ActivityEvent[];
 };
