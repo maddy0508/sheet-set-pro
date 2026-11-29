@@ -3,9 +3,9 @@
   "consecutive_failures": 0,
   "conversation_id": "651b8a73-0770-4a02-bf20-9e22faee7dce",
   "last_outcome": "progress",
-  "last_run_id": "a959d180-2cae-40bf-85d9-78b43297b94c",
-  "lease_expires_at": "",
-  "lease_run_id": "",
+  "last_run_id": "2d9023e9-62ab-4a7a-83e0-fb3707deeabc",
+  "lease_expires_at": "2026-11-29T13:54:31Z",
+  "lease_run_id": "2d9023e9-62ab-4a7a-83e0-fb3707deeabc",
   "next_task": "Add a \u201cRe-price from current revision\u201d action that clones a stale quote\u2019s line structure into a new estimate at the current geometry, leaving the old quote intact for audit.",
   "repo_path": "/workspace/project/sheet-set-pro",
   "runs": [
@@ -78,5 +78,5 @@
   ],
   "sandbox_id": "18YrsXHfQ6K3eR9j8dqDG5",
   "schema": 1,
-  "updated_at": "2026-11-29T13:09:06Z"
+  "updated_at": "2026-11-29T13:09:34Z"
 }
