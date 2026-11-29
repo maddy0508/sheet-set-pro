@@ -17,6 +17,7 @@ import type {
   Payment,
   Plane,
   Quote,
+  SupplierExport,
 } from './types';
 
 /**
@@ -45,6 +46,7 @@ export type Entities = {
   payments: Payment;
   allocations: Allocation;
   snapshots: CalcSnapshot;
+  supplierExports: SupplierExport;
   activity: ActivityEvent;
 };
 
@@ -72,6 +74,14 @@ const totals = (value: unknown): DocumentTotals => {
     totalCents: Number(record.totalCents ?? 0),
   };
 };
+
+const ORDER_STATES: SupplierExport['state'][] = ['READY', 'DETAILS_INCOMPLETE', 'NOT_FOR_MANUFACTURE'];
+
+/** An export's state is one of three known values; anything else is not this application's. */
+function orderStateOf(value: unknown): SupplierExport['state'] {
+  const text = typeof value === 'string' ? value : '';
+  return (ORDER_STATES.find((candidate) => candidate === text) ?? 'NOT_FOR_MANUFACTURE') as SupplierExport['state'];
+}
 
 const createdDesc = { column: 'created_at', ascending: false };
 const ordinal = { column: 'ord', ascending: true };
@@ -123,6 +133,8 @@ export const TABLE_PLANS: { [K in CollectionKey]: TablePlan<K> } = {
       profile_id: entity.profileId,
       crs_epsg: entity.crsEpsg,
       operator_approved: entity.operatorApproved,
+      colour: entity.colour,
+      required_by: entity.requiredBy,
       created_at: entity.createdAt,
       updated_at: entity.updatedAt,
     }),
@@ -138,6 +150,8 @@ export const TABLE_PLANS: { [K in CollectionKey]: TablePlan<K> } = {
       profileId: textOrNull(row.profile_id),
       crsEpsg: intOrNull(row.crs_epsg),
       operatorApproved: bool(row.operator_approved),
+      colour: textOrNull(row.colour),
+      requiredBy: textOrNull(row.required_by),
       createdAt: text(row.created_at),
       updatedAt: text(row.updated_at),
     }),
@@ -485,6 +499,46 @@ export const TABLE_PLANS: { [K in CollectionKey]: TablePlan<K> } = {
     }),
   },
 
+  supplierExports: {
+    table: 'supplier_exports',
+    orderBy: { column: 'created_at', ascending: false },
+    toRow: (entity, businessId) => ({
+      id: entity.id,
+      business_id: businessId,
+      job_id: entity.jobId,
+      number: entity.number,
+      generated_at: entity.generatedAt,
+      adapter: entity.adapter,
+      format: entity.format,
+      state: entity.state,
+      bom_fingerprint: entity.bomFingerprint,
+      calc_input_fingerprint: entity.calcInputFingerprint,
+      calc_output_fingerprint: entity.calcOutputFingerprint,
+      engine_version: entity.engineVersion,
+      total_sheets: entity.totalSheets,
+      total_sheet_length_mm: entity.totalSheetLengthMm,
+      payload: entity.payload,
+      created_at: entity.createdAt,
+    }),
+    fromRow: (row) => ({
+      id: text(row.id),
+      jobId: text(row.job_id),
+      number: text(row.number),
+      generatedAt: text(row.generated_at),
+      adapter: text(row.adapter),
+      format: text(row.format) === 'pdf' ? 'pdf' : 'csv',
+      state: orderStateOf(row.state),
+      bomFingerprint: text(row.bom_fingerprint),
+      calcInputFingerprint: textOrNull(row.calc_input_fingerprint),
+      calcOutputFingerprint: textOrNull(row.calc_output_fingerprint),
+      engineVersion: textOrNull(row.engine_version),
+      totalSheets: num(row.total_sheets),
+      totalSheetLengthMm: num(row.total_sheet_length_mm),
+      payload: (row.payload ?? {}) as SupplierExport['payload'],
+      createdAt: text(row.created_at),
+    }),
+  },
+
   activity: {
     table: 'activity_events',
     orderBy: { column: 'at', ascending: false },
@@ -523,6 +577,7 @@ export const COLLECTION_ORDER: CollectionKey[] = [
   'payments',
   'allocations',
   'snapshots',
+  'supplierExports',
   'activity',
 ];
 

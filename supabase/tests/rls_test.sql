@@ -28,6 +28,7 @@ set request.jwt.claims = '{"role":"anon"}';
 select tests.expect_error('anon cannot read customers', 'select * from public.customers', 'permission denied');
 select tests.expect_error('anon cannot read jobs', 'select * from public.jobs', 'permission denied');
 select tests.expect_error('anon cannot read invoices', 'select * from public.invoices', 'permission denied');
+select tests.expect_error('anon cannot read supplier exports', 'select * from public.supplier_exports', 'permission denied');
 select tests.expect_error(
   'anon cannot insert a customer',
   $q$insert into public.customers (business_id, name) values ('00000000-0000-4000-8000-000000000001', 'Anon')$q$,
@@ -107,6 +108,58 @@ select tests.expect_error(
   'a member cannot move a job into another business',
   $q$update public.jobs set business_id = '00000000-0000-4000-8000-000000000002' where id = 'bbbbbbbb-0000-4000-8000-000000000001'$q$,
   'row-level security'
+);
+
+-- Material order exports ---------------------------------------------------
+-- An export is history. It carries the fingerprints of the calculation it was written
+-- from, so it is never edited and never deleted, and it can only name a job that belongs
+-- to the same business as the export.
+insert into public.supplier_exports (
+  id, business_id, job_id, number, generated_at, adapter, format, state,
+  bom_fingerprint, calc_input_fingerprint, calc_output_fingerprint, engine_version,
+  total_sheets, total_sheet_length_mm, payload
+) values (
+  'e1e1e1e1-0000-4000-8000-000000000001', '00000000-0000-4000-8000-000000000001',
+  'bbbbbbbb-0000-4000-8000-000000000001', 'SO-0001', now(), 'generic', 'pdf', 'READY',
+  'bom-fp-1', 'in-abc', 'out-def', '1.0.0', 16, 57600, '{"version": 2}'::jsonb
+);
+
+select tests.expect_count(
+  'a member can record an export for its own job',
+  $q$select 1 from public.supplier_exports where number = 'SO-0001' and state = 'READY'$q$,
+  1
+);
+select tests.expect_error(
+  'a member cannot rewrite an export',
+  $q$update public.supplier_exports set number = 'SO-9999' where id = 'e1e1e1e1-0000-4000-8000-000000000001'$q$,
+  'history'
+);
+select tests.expect_error(
+  'a member cannot delete an export',
+  $q$delete from public.supplier_exports where id = 'e1e1e1e1-0000-4000-8000-000000000001'$q$,
+  'permission denied'
+);
+
+-- Privileges are the first line; the trigger is the second, so a later grant cannot turn
+-- history into something editable.
+reset role;
+select tests.expect_error(
+  'the history trigger refuses a rewrite even for the table owner',
+  $q$update public.supplier_exports set number = 'SO-9999' where id = 'e1e1e1e1-0000-4000-8000-000000000001'$q$,
+  'history'
+);
+select tests.expect_error(
+  'the history trigger refuses a deletion even for the table owner',
+  $q$delete from public.supplier_exports where id = 'e1e1e1e1-0000-4000-8000-000000000001'$q$,
+  'history'
+);
+set role authenticated;
+set request.jwt.claims = '{"sub":"11111111-1111-4111-8111-111111111111","role":"authenticated"}';
+select tests.expect_error(
+  'an export state outside the three known values is refused',
+  $q$insert into public.supplier_exports (business_id, job_id, number, generated_at, adapter, format, state, bom_fingerprint, total_sheets, total_sheet_length_mm, payload)
+     values ('00000000-0000-4000-8000-000000000001', 'bbbbbbbb-0000-4000-8000-000000000001', 'SO-0002', now(), 'generic', 'pdf', 'BLOCKED', 'bom', 0, 0, '{}'::jsonb)$q$,
+  'violates check constraint'
 );
 
 -- Immutability: quotes ------------------------------------------------------
@@ -287,9 +340,36 @@ select tests.expect_zero('another business sees none of the first business jobs'
 select tests.expect_zero('another business sees none of the first business invoices', 'select * from public.invoices');
 select tests.expect_zero('another business sees none of the first business payments', 'select * from public.payments');
 
-insert into public.customers (business_id, name, source_type)
-values ('00000000-0000-4000-8000-000000000002', 'Bob Example', 'TEST');
+insert into public.customers (id, business_id, name, source_type)
+values ('aaaaaaaa-0000-4000-8000-000000000002', '00000000-0000-4000-8000-000000000002', 'Bob Example', 'TEST');
 select tests.expect_count('another business can create its own customer', 'select 1 from public.customers', 1);
+
+insert into public.jobs (id, business_id, customer_id, job_number, title, source_type)
+values ('bbbbbbbb-0000-4000-8000-000000000002', '00000000-0000-4000-8000-000000000002', 'aaaaaaaa-0000-4000-8000-000000000002', 'J-0001', 'Other roof', 'TEST');
+
+insert into public.supplier_exports (
+  id, business_id, job_id, number, generated_at, adapter, format, state,
+  bom_fingerprint, total_sheets, total_sheet_length_mm, payload
+) values (
+  'e1e1e1e1-0000-4000-8000-000000000002', '00000000-0000-4000-8000-000000000002',
+  'bbbbbbbb-0000-4000-8000-000000000002', 'SO-0001', now(), 'generic', 'csv', 'DETAILS_INCOMPLETE',
+  'bom-fp-2', 4, 14400, '{"version": 2}'::jsonb
+);
+select tests.expect_count(
+  'another business can record its own export',
+  $q$select 1 from public.supplier_exports where business_id = '00000000-0000-4000-8000-000000000002'$q$,
+  1
+);
+select tests.expect_zero(
+  'another business sees none of the first business exports',
+  $q$select * from public.supplier_exports where business_id = '00000000-0000-4000-8000-000000000001'$q$
+);
+select tests.expect_error(
+  'an export cannot be tied to a job that belongs to another business',
+  $q$insert into public.supplier_exports (business_id, job_id, number, generated_at, adapter, format, state, bom_fingerprint, total_sheets, total_sheet_length_mm, payload)
+     values ('00000000-0000-4000-8000-000000000002', 'bbbbbbbb-0000-4000-8000-000000000001', 'SO-0002', now(), 'generic', 'pdf', 'READY', 'bom', 0, 0, '{}'::jsonb)$q$,
+  'violates foreign key constraint'
+);
 
 reset role;
 
