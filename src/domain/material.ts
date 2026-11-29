@@ -1,4 +1,5 @@
 import { mulDivRound } from './units';
+import { calculateFlashing } from './flashingRules';
 import type { BomLine, FlashingKind, PlaneGeometry } from './types';
 import type { LayoutResult } from './layout';
 
@@ -77,7 +78,7 @@ export function buildBom(params: {
     });
   }
 
-  // Flashings: quantity is lineal metres of the installed run.
+  // Flashings: lineal metres of the installed run, with each category's own lap rule.
   for (const flashing of flashings) {
     if (flashing.lengthMm <= 0) continue;
     const price = profile.flashingPriceCentsPerM[flashing.kind];
@@ -85,15 +86,23 @@ export function buildBom(params: {
       warnings.push(`${flashing.kind} pricing is not configured.`);
       incomplete = true;
     }
+    const quantity = calculateFlashing(flashing.kind, flashing.lengthMm);
+    const lapNote =
+      quantity.allowanceBp === null
+        ? `No lap allowance applied: ${quantity.note}`
+        : `Includes a ${(quantity.allowanceBp / 100).toFixed(1)}% lap allowance (${quantity.lapMm} mm).`;
     lines.push({
       key: `flashing-${flashing.kind}`,
       description: `${labelForFlashing(flashing.kind)} flashing`,
       category: 'flashing',
-      quantityMicro: flashing.lengthMm * 1000,
+      quantityMicro: quantity.totalMm * 1000,
+      baseQuantityMicro: quantity.baseMm * 1000,
+      allowanceBp: quantity.allowanceBp,
+      lapQuantityMicro: quantity.lapMm * 1000,
       unit: 'm',
       unitPriceCents: price ?? 0,
       isPlaceholder: specUnverified || priceIsSynthetic,
-      note: priceIsSynthetic ? 'Synthetic development pricing' : undefined,
+      note: priceIsSynthetic ? `Synthetic development pricing. ${lapNote}` : lapNote,
     });
   }
 

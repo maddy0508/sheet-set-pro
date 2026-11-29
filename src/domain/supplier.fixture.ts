@@ -114,6 +114,7 @@ export function orderInput(overrides: Partial<SupplierOrderInput> = {}): Supplie
       notes: '',
       sourceType: 'TEST',
       profileId: 'p1',
+      gutterOverhangMm: 50,
       crsEpsg: null,
       operatorApproved: true,
       colour: null,

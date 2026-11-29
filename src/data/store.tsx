@@ -33,6 +33,7 @@ import {
   writeCache,
 } from './offline';
 import type { SavePayload } from './offline';
+import { DEFAULT_GUTTER_OVERHANG_MM } from '@/domain/overhang';
 import {
   CatalogueError,
   applyCatalogueEdit,
@@ -93,13 +94,25 @@ export type StagedAerialOutline = {
   imageRef: string | null;
 };
 
+/**
+ * Give a workspace stored before a field existed that field's default. Additive only: an
+ * existing value is never replaced, and nothing is written until the operator next saves.
+ */
+function normalise(state: AppState): AppState {
+  return {
+    ...state,
+    jobs: state.jobs.map((job) => ({ ...job, gutterOverhangMm: job.gutterOverhangMm ?? DEFAULT_GUTTER_OVERHANG_MM })),
+    planes: state.planes.map((plane) => ({ ...plane, eaveOverhangMm: plane.eaveOverhangMm ?? null })),
+  };
+}
+
 function load(): AppState {
   try {
     const raw = localStorage.getItem(STORAGE_KEY);
     if (!raw) return createInitialState();
     const parsed = JSON.parse(raw) as AppState;
     if (!parsed || parsed.version !== 1) return createInitialState();
-    return parsed;
+    return normalise(parsed);
   } catch {
     return createInitialState();
   }
@@ -635,6 +648,8 @@ export function AppStoreProvider({ children }: { children: ReactNode }) {
           notes: input.notes ?? existing?.notes ?? '',
           sourceType: (input.sourceType ?? existing?.sourceType ?? 'REAL') as SourceType,
           profileId: input.profileId ?? existing?.profileId ?? defaultProfileId(stateRef.current),
+          gutterOverhangMm:
+            input.gutterOverhangMm ?? existing?.gutterOverhangMm ?? DEFAULT_GUTTER_OVERHANG_MM,
           crsEpsg: input.crsEpsg ?? existing?.crsEpsg ?? null,
           operatorApproved: input.operatorApproved ?? existing?.operatorApproved ?? false,
           colour: input.colour ?? existing?.colour ?? null,
@@ -1359,6 +1374,7 @@ export function AppStoreProvider({ children }: { children: ReactNode }) {
                 notes: 'SYNTHETIC demonstration job. Not a real customer or roof.',
                 sourceType: 'SYNTHETIC',
                 profileId: defaultProfileId(prev),
+                gutterOverhangMm: DEFAULT_GUTTER_OVERHANG_MM,
                 crsEpsg: 7855,
                 operatorApproved: false,
                 colour: 'Monument (SYNTHETIC)',

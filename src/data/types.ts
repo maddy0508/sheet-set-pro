@@ -63,6 +63,12 @@ export type Job = {
   profileId: Id | null;
   crsEpsg: number | null;
   operatorApproved: boolean;
+  /**
+   * Gutter overhang for this job, in millimetres of horizontal projection. Sheets run past
+   * the eave by this much, so the sheeted area and sheet lengths include it. A plane can
+   * override it where an edge differs.
+   */
+  gutterOverhangMm: number;
   /** Roof colour the customer chose. Null until recorded: a colour is never assumed. */
   colour: string | null;
   /** Date the material is needed on site. Null until recorded. */

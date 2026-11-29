@@ -54,6 +54,7 @@ begin
         "notes": "",
         "source_type": "TEST",
         "profile_id": null, "crs_epsg": null, "operator_approved": false,
+        "gutter_overhang_mm": 75,
         "created_at": "2026-11-27T00:00:00.000Z",
         "updated_at": "2026-11-27T00:00:00.000Z"
       }],
@@ -63,7 +64,7 @@ begin
         "job_id": "d0000000-0000-4000-8000-000000000001",
         "ref": "P1", "x_mm": 0, "y_mm": 0,
         "width_mm": 6000, "length_mm": 3600, "pitch_microdeg": 22500000,
-        "fall": "west", "ridge_width_mm": 4200
+        "fall": "west", "ridge_width_mm": 4200, "eave_overhang_mm": 100
       }],
       "flashings": [{
         "id": "f0000000-0000-4000-8000-000000000001",
@@ -91,6 +92,22 @@ select tests.expect_count(
   $q$select 1 from public.roof_planes
       where id = 'e0000000-0000-4000-8000-000000000001'
         and fall = 'west' and ridge_width_mm = 4200$q$,
+  1
+);
+
+select tests.expect_count(
+  'a plane keeps its own eave overhang',
+  $q$select 1 from public.roof_planes
+      where id = 'e0000000-0000-4000-8000-000000000001'
+        and eave_overhang_mm = 100$q$,
+  1
+);
+
+select tests.expect_count(
+  'a job keeps its gutter overhang',
+  $q$select 1 from public.jobs
+      where id = 'd0000000-0000-4000-8000-000000000001'
+        and gutter_overhang_mm = 75$q$,
   1
 );
 
@@ -250,6 +267,7 @@ select tests.expect_error(
         "job_number": "J-3002", "title": "Rolled back job", "site_address": "",
         "status": "draft", "notes": "", "source_type": "TEST",
         "profile_id": null, "crs_epsg": null, "operator_approved": false,
+        "gutter_overhang_mm": 75,
         "created_at": "2026-11-27T00:00:00.000Z", "updated_at": "2026-11-27T00:00:00.000Z"
       }],
       "measurement_evidence": [{
@@ -345,6 +363,7 @@ select tests.expect_error(
         "job_number": "J-3001", "title": "Atomic job", "site_address": "",
         "status": "measured", "notes": "changed by the save that failed", "source_type": "TEST",
         "profile_id": null, "crs_epsg": null, "operator_approved": false,
+        "gutter_overhang_mm": 75,
         "created_at": "2026-11-27T00:00:00.000Z", "updated_at": "2026-11-27T00:00:00.000Z"
       }]
     }$j$::jsonb,
