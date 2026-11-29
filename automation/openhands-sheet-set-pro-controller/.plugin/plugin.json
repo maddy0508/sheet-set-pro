@@ -1,0 +1,35 @@
+{
+  "name": "sheet-set-pro-autonomous-development",
+  "version": "1.0.0",
+  "description": "Autonomous, self-dispatching OpenHands development controller for Sheet Set Pro.",
+  "automation": {
+    "schema_version": "openhands.automation.plugin.v1",
+    "entrypoint": {
+      "runner": "script",
+      "command": "python3 scripts/main.py",
+      "working_dir": ".",
+      "setup_script": "setup.sh"
+    },
+    "config_schema": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "SHEET_SET_PRO_REPOSITORY": {
+          "type": "string",
+          "default": "https://github.com/maddy0508/sheet-set-pro",
+          "description": "Sheet Set Pro Git repository the run clones and develops."
+        },
+        "SHEET_SET_PRO_BRANCH": {
+          "type": "string",
+          "default": "main",
+          "description": "Branch cloned at the start of each run."
+        }
+      }
+    },
+    "suggested_trigger": {
+      "type": "cron",
+      "schedule": "0 * * * *",
+      "timezone": "Australia/Melbourne"
+    }
+  }
+}
