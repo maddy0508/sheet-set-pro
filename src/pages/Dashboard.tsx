@@ -5,6 +5,7 @@ import { jobCosting } from '@/lib/costing';
 import { formatAreaM2, formatCents } from '@/domain/units';
 import { Card, EmptyState, JobStatusBadge, PageHead, Stat, Badge, Notice } from '@/ui';
 import { IconAlert, IconArrowRight, IconPlus, IconSpark } from '@/ui/icons';
+import { releaseInputsFor } from '@/domain/release';
 
 export function Dashboard() {
   const { state, actions, sync } = useStore();
@@ -34,6 +35,7 @@ export function Dashboard() {
       flashings: state.flashings.filter((f) => f.jobId === job.id),
       measurements: state.measurements.filter((m) => m.jobId === job.id),
       profile: state.catalogue.find((p) => p.id === job.profileId) ?? null,
+      release: releaseInputsFor(state, job.id),
     }).areaMm2;
   }, 0);
 
@@ -45,6 +47,7 @@ export function Dashboard() {
         flashings: state.flashings.filter((f) => f.jobId === job.id),
         measurements: state.measurements.filter((m) => m.jobId === job.id),
         profile: state.catalogue.find((p) => p.id === job.profileId) ?? null,
+        release: releaseInputsFor(state, job.id),
       });
       return { job, blocking: computation.blockingCount, unknowns: computation.bom.warnings.length + computation.orderBlockers.length };
     })
@@ -60,6 +63,7 @@ export function Dashboard() {
         flashings: state.flashings.filter((f) => f.jobId === job.id),
         measurements: state.measurements.filter((m) => m.jobId === job.id),
         profile: state.catalogue.find((p) => p.id === job.profileId) ?? null,
+        release: releaseInputsFor(state, job.id),
       });
       const costing = jobCosting({
         areaMm2: computation.areaMm2,
@@ -182,6 +186,7 @@ export function Dashboard() {
                         flashings: state.flashings.filter((f) => f.jobId === job.id),
                         measurements: state.measurements.filter((m) => m.jobId === job.id),
                         profile: state.catalogue.find((p) => p.id === job.profileId) ?? null,
+                        release: releaseInputsFor(state, job.id),
                       }).areaMm2;
                       return (
                         <tr key={job.id} className="row-clickable" onClick={() => navigate(`/jobs/${job.id}`)}>

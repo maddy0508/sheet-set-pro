@@ -16,6 +16,7 @@ import { MaterialsTab } from './job/MaterialsTab';
 import { OrderTab } from './job/OrderTab';
 import { CommercialTab } from './job/CommercialTab';
 import { BillingTab } from './job/BillingTab';
+import { releaseInputsFor } from '@/domain/release';
 
 const ModelTab = lazy(() => import('./job/ModelTab').then((module) => ({ default: module.ModelTab })));
 
@@ -62,8 +63,11 @@ export function JobWorkspace() {
   const profile = state.catalogue.find((p) => p.id === job?.profileId) ?? null;
 
   const computation = useMemo(
-    () => (job ? computeJob({ job, planes, flashings, measurements, profile }) : null),
-    [job, planes, flashings, measurements, profile],
+    () =>
+      job
+        ? computeJob({ job, planes, flashings, measurements, profile, release: releaseInputsFor(state, job.id) })
+        : null,
+    [job, planes, flashings, measurements, profile, state],
   );
 
   const rawTab = params.get('tab') as TabId | null;

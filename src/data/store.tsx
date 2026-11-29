@@ -54,11 +54,13 @@ import {
   acceptRevision,
   buildRevision,
   nextRevisionNumber,
+  acceptedRevision,
   stampGeometryRevision,
   type GeometryProvenance,
   type GeometryRevision,
 } from '@/domain/geometryRevision';
 import type { AiProposal } from '@/domain/geometryRevision';
+import { bindApproval, checkRelease, clearApproval, releaseInputsFor } from '@/domain/release';
 import type { AffineTransform } from '@/domain/geo';
 import type { AnalysisResult } from '@/data/aiService';
 import type { OutlinePoint } from '@/domain/outline';
@@ -193,12 +195,13 @@ export type Actions = {
   ) => { ok: boolean; message?: string; revision?: GeometryRevision };
   acceptGeometryRevision: (revisionId: string) => { ok: boolean; message?: string };
   deleteGeometryDraft: (revisionId: string) => { ok: boolean; message?: string };
+  /** Refused when the calculation no longer matches the roof the job is measured from. */
   recordSupplierExport: (
     jobId: string,
     order: SupplierOrder,
     adapter: string,
     format: SupplierExportFormat,
-  ) => SupplierExport;
+  ) => { ok: boolean; record?: SupplierExport; blockers: string[] };
   restoreWorkspace: (state: AppState) => { ok: boolean; message?: string };
   resetWorkspace: () => void;
   loadSampleJob: () => void;
@@ -652,6 +655,9 @@ export function AppStoreProvider({ children }: { children: ReactNode }) {
             input.gutterOverhangMm ?? existing?.gutterOverhangMm ?? DEFAULT_GUTTER_OVERHANG_MM,
           crsEpsg: input.crsEpsg ?? existing?.crsEpsg ?? null,
           operatorApproved: input.operatorApproved ?? existing?.operatorApproved ?? false,
+          operatorApprovedRevisionId: existing?.operatorApprovedRevisionId ?? null,
+          operatorApprovedSnapshotId: existing?.operatorApprovedSnapshotId ?? null,
+          operatorApprovedAt: existing?.operatorApprovedAt ?? null,
           colour: input.colour ?? existing?.colour ?? null,
           requiredBy: input.requiredBy ?? existing?.requiredBy ?? null,
           createdAt: existing?.createdAt ?? nowIso(),
@@ -666,10 +672,29 @@ export function AppStoreProvider({ children }: { children: ReactNode }) {
       },
 
       updateJob: (id, patch) =>
-        commit((prev) => ({
-          ...prev,
-          jobs: prev.jobs.map((j) => (j.id === id ? { ...j, ...patch, updatedAt: nowIso() } : j)),
-        })),
+        commit((prev) => {
+          let note: string | null = null;
+          const jobs = prev.jobs.map((j) => {
+            if (j.id !== id) return j;
+            const next = { ...j, ...patch, updatedAt: nowIso() };
+            if (patch.operatorApproved === undefined || patch.operatorApproved === j.operatorApproved) return next;
+            if (!patch.operatorApproved) return clearApproval(next, nowIso());
+            // An approval names the geometry and the calculation it was given for, taken from the
+            // job as it stands now — never from whatever the caller happened to pass in.
+            const bound = bindApproval({ ...next, operatorApproved: false }, prev, nowIso());
+            note = bound.operatorApprovedRevisionId
+              ? `Approved roof revision ${acceptedRevision(prev.geometryRevisions, id)?.revision}${
+                  bound.operatorApprovedSnapshotId ? ` and calculation ${bound.operatorApprovedSnapshotId.slice(0, 8)}` : ''
+                }.`
+              : 'Approved with no accepted roof geometry.';
+            return bound;
+          });
+          return {
+            ...prev,
+            jobs,
+            activity: note ? withActivity(prev, 'job.approved', 'job', id, note) : prev.activity,
+          };
+        }),
 
       addPlane: (jobId, plane) =>
         commit((prev) => ({
@@ -1191,6 +1216,10 @@ export function AppStoreProvider({ children }: { children: ReactNode }) {
               ...prev,
               geometryRevisions: acceptance.revisions,
               planes: [...prev.planes.filter((plane) => plane.jobId !== target.jobId), ...acceptance.planes],
+              // The approval named the geometry it reviewed. New geometry is not approved geometry.
+              jobs: prev.jobs.map((job) =>
+                job.id === target.jobId ? clearApproval(job, nowIso()) : job,
+              ),
               activity: withActivity(
                 prev,
                 'roof.geometry.accepted',
@@ -1251,18 +1280,28 @@ export function AppStoreProvider({ children }: { children: ReactNode }) {
           payload: order,
           createdAt: nowIso(),
         };
-        commit((prev) => ({
-          ...prev,
-          supplierExports: [record, ...prev.supplierExports],
-          activity: withActivity(
-            prev,
-            'supplier.exported',
-            'job',
-            record.jobId,
-            `${record.number} (${format.toUpperCase()}, ${record.status.toLowerCase()}).`,
-          ),
-        }));
-        return record;
+        let outcome: { ok: boolean; record?: SupplierExport; blockers: string[] } = { ok: true, record, blockers: [] };
+        commit((prev) => {
+          // Checked inside the commit, against the state being written: geometry accepted a
+          // moment ago cannot slip past a decision taken a moment earlier.
+          const decision = checkRelease(releaseInputsFor(prev, jobId));
+          if (!decision.ok) {
+            outcome = { ok: false, blockers: decision.blockers };
+            return prev;
+          }
+          return {
+            ...prev,
+            supplierExports: [record, ...prev.supplierExports],
+            activity: withActivity(
+              prev,
+              'supplier.exported',
+              'job',
+              record.jobId,
+              `${record.number} (${format.toUpperCase()}, ${record.status.toLowerCase()}).`,
+            ),
+          };
+        });
+        return outcome;
       },
 
       restoreWorkspace: (restored) => {
@@ -1377,6 +1416,9 @@ export function AppStoreProvider({ children }: { children: ReactNode }) {
                 gutterOverhangMm: DEFAULT_GUTTER_OVERHANG_MM,
                 crsEpsg: 7855,
                 operatorApproved: false,
+                operatorApprovedRevisionId: null,
+                operatorApprovedSnapshotId: null,
+                operatorApprovedAt: null,
                 colour: 'Monument (SYNTHETIC)',
                 requiredBy: null,
                 createdAt: stamp,

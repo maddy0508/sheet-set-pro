@@ -64,6 +64,13 @@ export type Job = {
   crsEpsg: number | null;
   operatorApproved: boolean;
   /**
+   * The exact geometry revision and calculation the approval was given for. An approval that
+   * names neither authorises nothing: the roof may have changed since it was given.
+   */
+  operatorApprovedRevisionId: string | null;
+  operatorApprovedSnapshotId: string | null;
+  operatorApprovedAt: string | null;
+  /**
    * Gutter overhang for this job, in millimetres of horizontal projection. Sheets run past
    * the eave by this much, so the sheeted area and sheet lengths include it. A plane can
    * override it where an edge differs.

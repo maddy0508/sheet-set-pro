@@ -10,6 +10,7 @@ import {
 } from '@/domain/supplier';
 import { Badge, Card, Field, Notice, Stat } from '@/ui';
 import { IconAlert, IconCheck, IconDoc } from '@/ui/icons';
+import { authoritativeSnapshot, checkRelease, releaseInputsFor } from '@/domain/release';
 import { downloadSupplierOrderPdf } from '@/lib/supplierPdf';
 import type { JobTabProps } from './types';
 
@@ -45,7 +46,10 @@ export function OrderTab({ job, computation, profile }: JobTabProps) {
   const [colourDraft, setColourDraft] = useState(job.colour ?? '');
   const [requiredByDraft, setRequiredByDraft] = useState(job.requiredBy ?? '');
 
-  const calculation = state.snapshots.find((snapshot) => snapshot.jobId === job.id) ?? null;
+  const release = releaseInputsFor(state, job.id);
+  // The calculation that speaks for the geometry on the job now — not simply the newest row.
+  const calculation = authoritativeSnapshot(state.snapshots, job.id, release.acceptedRevisionId);
+  const releaseDecision = checkRelease(release);
 
   /** Review shows the exact order the export will write, with the number it will carry. */
   const preview = useMemo<SupplierOrder>(
@@ -74,10 +78,20 @@ export function OrderTab({ job, computation, profile }: JobTabProps) {
   );
 
   const adapter = adapterById(adapterId);
-  const canExport = computation.layout.ok && preview.lines.length > 0;
+  // A blocked release cannot be written out at all: the sheets would be cut to a shape the
+  // job no longer has. The other blockers may still be sent, clearly marked unconfirmed.
+  const canExport = computation.layout.ok && preview.lines.length > 0 && releaseDecision.ok;
 
-  const record = (order: SupplierOrder, format: 'pdf' | 'csv') =>
-    actions.recordSupplierExport(job.id, order, adapter.id, format);
+  /** Release is judged again by the store; a refusal here means the geometry moved under us. */
+  const record = (order: SupplierOrder, format: 'pdf' | 'csv'): boolean => {
+    const outcome = actions.recordSupplierExport(job.id, order, adapter.id, format);
+    if (!outcome.ok) {
+      setNotice('');
+      setError(outcome.blockers.join(' '));
+      return false;
+    }
+    return true;
+  };
 
   const exportPdf = async () => {
     setError('');
@@ -104,7 +118,7 @@ export function OrderTab({ job, computation, profile }: JobTabProps) {
         requiredBy: job.requiredBy,
       });
       await downloadSupplierOrderPdf(order);
-      record(order, 'pdf');
+      if (!record(order, 'pdf')) return;
       setNotice(`${number} recorded as a PDF export.`);
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : String(cause));
@@ -134,8 +148,8 @@ export function OrderTab({ job, computation, profile }: JobTabProps) {
       colour: job.colour,
       requiredBy: job.requiredBy,
     });
+    if (!record(order, 'csv')) return;
     saveFile(`${number}-${adapter.id}.csv`, adapter.csv(order), 'text/csv;charset=utf-8;');
-    record(order, 'csv');
     setNotice(`${number} recorded as a CSV export.`);
   };
 
@@ -163,6 +177,22 @@ export function OrderTab({ job, computation, profile }: JobTabProps) {
         <Stat label="Flashing / fixing lines" value={preview.lines.length - preview.lines.filter((line) => line.kind === 'sheet').length} hint="Lineal metres and counts" />
         <Stat label="Exports recorded" value={exports.length} hint="Every one carries its BOM fingerprint" />
       </div>
+
+      {!releaseDecision.ok && (
+        <Card
+          title="This layout cannot be released"
+          subtitle="The calculation must match the roof the job is measured from, and the operator must have approved that calculation"
+        >
+          <div className="grid" style={{ gap: 8 }}>
+            {releaseDecision.blockers.map((blocker) => (
+              <div key={blocker} className="notice notice-warn">
+                <IconAlert />
+                <div>{blocker}</div>
+              </div>
+            ))}
+          </div>
+        </Card>
+      )}
 
       {preview.blockers.length > 0 && (
         <Card title="Before this can be manufactured" subtitle="The order can still be sent, clearly marked as unconfirmed">
