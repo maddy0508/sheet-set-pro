@@ -1,7 +1,7 @@
 {
   "name": "sheet-set-pro-autonomous-development",
   "version": "1.0.0",
-  "description": "Autonomous, self-dispatching OpenHands development controller for Sheet Set Pro.",
+  "description": "Autonomous, self-dispatching OpenHands development controller that keeps one conversation and one workspace for Sheet Set Pro.",
   "automation": {
     "schema_version": "openhands.automation.plugin.v1",
     "entrypoint": {
@@ -23,13 +23,33 @@
           "type": "string",
           "default": "main",
           "description": "Branch cloned at the start of each run."
+        },
+        "SHEET_SET_PRO_STATE_BRANCH": {
+          "type": "string",
+          "default": "automation/state",
+          "description": "Orphan branch holding the durable controller state."
+        },
+        "SHEET_SET_PRO_DEVELOPMENT_BRANCH": {
+          "type": "string",
+          "default": "openhands/autonomous-dev",
+          "description": "Branch the development agent commits and pushes to."
+        },
+        "SHEET_SET_PRO_CONVERSATION_BUDGET_SECONDS": {
+          "type": "integer",
+          "default": 1500,
+          "description": "Wall-clock budget for one development turn, in seconds."
+        },
+        "SHEET_SET_PRO_LEASE_SECONDS": {
+          "type": "integer",
+          "default": 2700,
+          "description": "How long a run's lease stays valid before another run may take over."
         }
       }
     },
     "suggested_trigger": {
-      "type": "cron",
-      "schedule": "0 * * * *",
-      "timezone": "Australia/Melbourne"
+      "type": "event",
+      "source": "sheet-set-pro-controller",
+      "on": "development.tick"
     }
   }
 }
