@@ -511,6 +511,7 @@ class FakeState:
     def __init__(self, events):
         self.events = events
         self.refreshed = 0
+        self.execution_status = types.SimpleNamespace(value="FINISHED")
 
     def refresh_from_server(self):
         self.refreshed += 1
@@ -522,7 +523,6 @@ class FakeConversation:
     def __init__(self, conversation_id: str, events) -> None:
         self.id = conversation_id
         self.state = FakeState(events)
-        self.execution_status = types.SimpleNamespace(value="FINISHED")
         self.conversation_stats = FakeConversationStats()
         self.messages: list[str] = []
         self.ran = 0
@@ -532,8 +532,11 @@ class FakeConversation:
     def send_message(self, message: str) -> None:
         self.messages.append(message)
 
-    def run(self) -> None:
+    def run(self, **_kwargs) -> None:
         self.ran += 1
+
+    def stop(self) -> None:
+        self.stopped = getattr(self, "stopped", 0) + 1
 
     def interrupt(self) -> None:
         self.interrupted += 1

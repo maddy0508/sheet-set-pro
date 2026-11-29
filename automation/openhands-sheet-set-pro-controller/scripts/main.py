@@ -37,7 +37,6 @@ import os
 import re
 import shlex
 import sys
-import threading
 import time
 import traceback
 import uuid
@@ -1089,37 +1088,530 @@ PR: <pull request URL, or none>
 """
 
 
-def _run_with_budget(conversation: Any, budget_seconds: float) -> bool:
-    """Run the conversation, interrupting it when the budget runs out.
+def execution_status(conversation: Any) -> str:
+    """The server's execution status, as an upper-case string."""
+    state = getattr(conversation, "state", None)
+    status = getattr(state, "execution_status", None)
+    return str(getattr(status, "value", status) or "").upper()
 
-    Returns True when the run finished inside its budget.
+
+def final_agent_text(events: Sequence[Any]) -> str:
+    """Text of the agent's most recent message.
+
+    Only ``MessageEvent``s from the agent count. Tool output and the user prompt
+    also carry text, and a trailer copied from the prompt must never be read
+    back as if the agent had produced it.
     """
-    failure: dict[str, BaseException] = {}
+    for event in reversed(list(events)):
+        if str(getattr(event, "source", "")) != "agent":
+            continue
+        message = getattr(event, "llm_message", None)
+        content = getattr(message, "content", None) or []
+        parts = [str(getattr(part, "text", "") or "") for part in content]
+        text = "\n".join(part for part in parts if part).strip()
+        if text:
+            return text
+    raise ReportError("The conversation has no agent message to verify")
 
-    def target() -> None:
+
+# --------------------------------------------------------------------------- #
+# Durable controller state
+# --------------------------------------------------------------------------- #
+
+STATE_FILE = "controller-state.json"
+STATE_REPO_DIR = "/tmp/ssp-state-repo"
+DEV_REPO_DIR = "/workspace/project/sheet-set-pro"
+
+SEED_TASK = (
+    "Read the repository documentation and current implementation, then complete the "
+    "highest-priority unfinished piece of the measurement -> validation -> layout "
+    "workflow. Keep the change small, tested and consistent with SSP-01 v1.2, and name "
+    "the next task in your report."
+)
+
+
+def _iso_in(seconds: float) -> str:
+    return time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(time.time() + seconds))
+
+
+def _optional_str(value: Any) -> str | None:
+    text = str(value).strip() if value is not None else ""
+    return text or None
+
+
+@dataclass
+class ControllerState:
+    """Everything that must survive between runs.
+
+    Stored on its own orphan branch in the repository so it outlives both this
+    run's sandbox and the persistent development sandbox.
+    """
+
+    sandbox_id: str | None = None
+    conversation_id: str | None = None
+    repo_path: str = ""
+    branch: str = DEFAULT_DEVELOPMENT_BRANCH
+    next_task: str = SEED_TASK
+    last_run_id: str = ""
+    last_outcome: str = ""
+    consecutive_failures: int = 0
+    lease_run_id: str = ""
+    lease_expires_at: str = ""
+    runs: list[dict[str, Any]] = field(default_factory=list)
+    schema: int = 1
+
+    @classmethod
+    def from_json(cls, data: Any) -> "ControllerState":
+        if not isinstance(data, dict):
+            raise ControllerError("The stored controller state is not a JSON object")
+        state = cls()
+        state.sandbox_id = _optional_str(data.get("sandbox_id"))
+        state.conversation_id = _optional_str(data.get("conversation_id"))
+        state.repo_path = str(data.get("repo_path") or "")
+        state.branch = str(data.get("branch") or DEFAULT_DEVELOPMENT_BRANCH)
+        state.next_task = str(data.get("next_task") or SEED_TASK)
+        state.last_run_id = str(data.get("last_run_id") or "")
+        state.last_outcome = str(data.get("last_outcome") or "")
         try:
-            conversation.run()
-        except BaseException as exc:  # noqa: BLE001 - re-raised by the caller
-            failure["error"] = exc
+            state.consecutive_failures = int(data.get("consecutive_failures") or 0)
+        except (TypeError, ValueError):
+            state.consecutive_failures = 0
+        state.lease_run_id = str(data.get("lease_run_id") or "")
+        state.lease_expires_at = str(data.get("lease_expires_at") or "")
+        runs = data.get("runs")
+        state.runs = (
+            [item for item in runs if isinstance(item, dict)][-20:]
+            if isinstance(runs, list)
+            else []
+        )
+        return state
 
-    worker = threading.Thread(target=target, name="ssp-conversation", daemon=True)
-    worker.start()
-    worker.join(budget_seconds)
-    if not worker.is_alive():
-        if "error" in failure:
-            raise ControllerError(
-                "The conversation failed: "
-                f"{type(failure['error']).__name__}: {failure['error']}"
+    def to_json(self) -> dict[str, Any]:
+        return {
+            "schema": self.schema,
+            "sandbox_id": self.sandbox_id,
+            "conversation_id": self.conversation_id,
+            "repo_path": self.repo_path,
+            "branch": self.branch,
+            "next_task": self.next_task,
+            "last_run_id": self.last_run_id,
+            "last_outcome": self.last_outcome,
+            "consecutive_failures": self.consecutive_failures,
+            "lease_run_id": self.lease_run_id,
+            "lease_expires_at": self.lease_expires_at,
+            "runs": self.runs,
+            "updated_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+        }
+
+    def lease_is_live(self, now: float | None = None) -> bool:
+        """True while a lease is unexpired, so a second run must stand down."""
+        if not self.lease_run_id or not self.lease_expires_at:
+            return False
+        now = time.time() if now is None else now
+        try:
+            expires = calendar.timegm(
+                time.strptime(self.lease_expires_at, "%Y-%m-%dT%H:%M:%SZ")
             )
-        return True
+        except ValueError:
+            return False
+        return expires > now
 
-    LOG.warning("Conversation exceeded its %.0fs budget; interrupting.", budget_seconds)
+    def take_lease(self, run_id: str, seconds: float) -> None:
+        self.lease_run_id = run_id
+        self.lease_expires_at = _iso_in(seconds)
+
+    def release_lease(self) -> None:
+        self.lease_run_id = ""
+        self.lease_expires_at = ""
+
+    def record(self, entry: Mapping[str, Any]) -> None:
+        self.runs.append(dict(entry))
+        self.runs = self.runs[-20:]
+
+
+# --------------------------------------------------------------------------- #
+# SDK runtime
+# --------------------------------------------------------------------------- #
+
+
+def plugin_root() -> Path:
+    return Path(__file__).resolve().parent.parent
+
+
+def sdk_available() -> bool:
+    """True when the current interpreter can import the OpenHands SDK.
+
+    ``find_spec`` on a dotted name imports the parent package and raises
+    ``ModuleNotFoundError`` when it is absent, so a missing SDK has to be
+    answered here rather than propagated: "not installed yet" is the normal
+    state that triggers the re-exec into the run-local virtual environment.
+    """
     try:
-        conversation.interrupt()
-    except Exception as exc:  # noqa: BLE001 - interrupting is best effort
-        LOG.error("conversation.interrupt() failed: %s", type(exc).__name__)
-    worker.join(120)
-    return False
+        return importlib.util.find_spec("openhands.sdk") is not None
+    except (ImportError, ValueError, AttributeError):
+        return False
+
+
+def ensure_sdk_runtime() -> None:
+    """Re-exec inside the run-local virtual environment when the SDK is absent.
+
+    The manifest command is ``python3 scripts/main.py`` (system interpreter), so
+    this makes the setup script's ``.venv`` authoritative without changing the
+    documented entrypoint.
+    """
+    if sdk_available():
+        return
+    venv_python = plugin_root() / ".venv" / "bin" / "python"
+    if venv_python.is_file() and os.environ.get("SSP_CONTROLLER_REEXEC") != "1":
+        os.environ["SSP_CONTROLLER_REEXEC"] = "1"
+        try:
+            os.execv(
+                str(venv_python),
+                [str(venv_python), str(Path(__file__).resolve()), *sys.argv[1:]],
+            )
+        except OSError as exc:
+            raise ControllerError(
+                "Cannot start the run-local interpreter at .venv: "
+                f"{exc.strerror or type(exc).__name__}"
+            ) from exc
+    raise ControllerError(
+        "The OpenHands SDK is not importable. Run setup.sh to build .venv first."
+    )
+
+
+# --------------------------------------------------------------------------- #
+# Sandbox access
+# --------------------------------------------------------------------------- #
+
+
+@dataclass(frozen=True)
+class CommandResult:
+    exit_code: int
+    stdout: str
+    stderr: str
+
+
+class Sandbox:
+    """Command execution inside one SDK workspace."""
+
+    def __init__(self, workspace: Any) -> None:
+        self.workspace = workspace
+
+    def run(self, command: str, timeout: int = 300) -> CommandResult:
+        result = self.workspace.execute_command(command, timeout=timeout)
+        return CommandResult(
+            exit_code=int(getattr(result, "exit_code", 1) or 0),
+            stdout=str(getattr(result, "stdout", "") or ""),
+            stderr=str(getattr(result, "stderr", "") or ""),
+        )
+
+    def check(self, command: str, timeout: int = 300) -> str:
+        result = self.run(command, timeout=timeout)
+        if result.exit_code != 0:
+            detail = (result.stderr or result.stdout).strip().splitlines()
+            raise ControllerError(
+                f"Sandbox command failed ({result.exit_code}): "
+                f"{detail[-1] if detail else command[:120]}"
+            )
+        return result.stdout
+
+    def git(self, repo: str, *arguments: str, timeout: int = 300) -> str:
+        command = " ".join(
+            ["git", "-C", shlex.quote(repo), *(shlex.quote(str(a)) for a in arguments)]
+        )
+        return self.check(command, timeout=timeout)
+
+
+def github_token(workspace: Any) -> str | None:
+    """The provider token the sandbox's agent server holds, if any.
+
+    ``clone_repos`` uses the same private accessor internally; the controller
+    needs the value itself because it clones inside the sandbox rather than in
+    its own process.
+    """
+    getter = getattr(workspace, "_get_secret_value", None)
+    if not callable(getter):
+        return None
+    try:
+        token = getter("github_token")
+    except Exception as exc:  # noqa: BLE001 - no token is a valid state
+        LOG.warning("Could not read the git token: %s", type(exc).__name__)
+        return None
+    return str(token) if token else None
+
+
+def authenticated_url(settings: "Settings", token: str | None) -> str:
+    """A clone URL that can push. The token is never logged."""
+    base = settings.repository
+    if not token or not base.startswith("https://"):
+        return base
+    prefix = "https://"
+    return f"{prefix}x-access-token:{token}@{base[len(prefix):]}"
+
+
+def clone_repository(
+    sandbox: Sandbox,
+    settings: "Settings",
+    token: str | None,
+    path: str,
+    *,
+    branch: str | None = None,
+) -> str:
+    """Clone inside the sandbox. ``clone_repos`` clones in the caller's process."""
+    checkout = branch or settings.branch
+    script = (
+        f"rm -rf {shlex.quote(path)} && "
+        f"git clone --quiet --branch {shlex.quote(checkout)} "
+        f"{shlex.quote(authenticated_url(settings, token))} {shlex.quote(path)}"
+    )
+    result = sandbox.run(script, timeout=600)
+    if result.exit_code != 0:
+        detail = (result.stderr or result.stdout).strip().splitlines()
+        raise ControllerError(
+            f"Cloning {repository_slug(settings.repository)} into {path} failed: "
+            f"{redact(detail[-1], [token] if token else []) if detail else 'no output'}"
+        )
+    LOG.info("Cloned %s into %s.", repository_slug(settings.repository), path)
+    return path
+
+
+def prepare_state_repository(
+    sandbox: Sandbox, settings: "Settings", token: str | None
+) -> str:
+    """A clone used only to read and publish the durable state branch."""
+    return clone_repository(sandbox, settings, token, STATE_REPO_DIR)
+
+
+def read_state(sandbox: Sandbox, repository_path: str, settings: "Settings") -> ControllerState:
+    """Load the durable state from its branch; fresh state when it is absent."""
+    fetched = sandbox.run(
+        f"cd {shlex.quote(repository_path)} && "
+        f"git fetch --quiet --force origin {shlex.quote(settings.state_branch)} && "
+        f"git show FETCH_HEAD:{STATE_FILE}",
+        timeout=180,
+    )
+    if fetched.exit_code != 0:
+        LOG.info(
+            "No %s branch yet; starting with fresh controller state.",
+            settings.state_branch,
+        )
+        return ControllerState()
+
+    try:
+        data = json.loads(fetched.stdout)
+    except json.JSONDecodeError as exc:
+        raise ControllerError(
+            f"The stored controller state is not valid JSON: {exc}"
+        ) from None
+    return ControllerState.from_json(data)
+
+
+def publish_state(
+    sandbox: Sandbox, repository_path: str, settings: "Settings", state: ControllerState
+) -> None:
+    """Commit the state to its own branch, without touching the working tree."""
+    payload = base64.b64encode(
+        json.dumps(state.to_json(), indent=2, sort_keys=True).encode("utf-8")
+    ).decode("ascii")
+    message = f"controller state: run {state.last_run_id} {state.last_outcome}"
+    script = f"""set -e
+cd {shlex.quote(repository_path)}
+git fetch --quiet --force origin {shlex.quote(settings.state_branch)} || true
+BASE=$(git rev-parse --verify -q FETCH_HEAD || true)
+printf '%s' '{payload}' | base64 -d > /tmp/ssp-state.json
+BLOB=$(git hash-object -w /tmp/ssp-state.json)
+INDEX=/tmp/ssp-state-index
+rm -f "$INDEX"
+if [ -n "$BASE" ]; then GIT_INDEX_FILE="$INDEX" git read-tree "$BASE"; else GIT_INDEX_FILE="$INDEX" git read-tree --empty; fi
+GIT_INDEX_FILE="$INDEX" git update-index --add --cacheinfo 100644,"$BLOB",{STATE_FILE}
+TREE=$(GIT_INDEX_FILE="$INDEX" git write-tree)
+IDENTITY="-c user.name=openhands -c user.email=openhands@all-hands.dev"
+if [ -n "$BASE" ]; then
+  COMMIT=$(git $IDENTITY commit-tree "$TREE" -p "$BASE" -m {shlex.quote(message)})
+else
+  COMMIT=$(git $IDENTITY commit-tree "$TREE" -m {shlex.quote(message)})
+fi
+git push --quiet origin "$COMMIT:refs/heads/{settings.state_branch}"
+rm -f "$INDEX" /tmp/ssp-state.json
+"""
+    sandbox.check(script, timeout=300)
+    LOG.info("Controller state published to %s.", settings.state_branch)
+
+
+# --------------------------------------------------------------------------- #
+# Workspaces: one per run, plus the persistent development workspace
+# --------------------------------------------------------------------------- #
+
+
+def _cloud_api_url(env: Mapping[str, str]) -> str:
+    return first_non_empty(
+        env.get("OPENHANDS_CLOUD_API_URL"),
+        env.get("OPENHANDS_HOST"),
+        DEFAULT_HOST,
+    )
+
+
+def open_run_workspace(settings: "Settings", env: Mapping[str, str]) -> Any:
+    """The sandbox this run's script executes in (torn down when the run ends)."""
+    from openhands.workspace import OpenHandsCloudWorkspace
+
+    return OpenHandsCloudWorkspace(
+        local_agent_server_mode=True,
+        cloud_api_url=_cloud_api_url(env),
+        cloud_api_key=settings.api_key,
+        keep_alive=True,
+    )
+
+
+def open_development_workspace(
+    settings: "Settings", env: Mapping[str, str], state: ControllerState
+) -> Any:
+    """The persistent sandbox the development conversation lives in.
+
+    Created on the first run, resumed by id afterwards. ``keep_alive`` stops the
+    SDK deleting it when the context exits.
+    """
+    from openhands.workspace import OpenHandsCloudWorkspace
+
+    kwargs: dict[str, Any] = {
+        "cloud_api_url": _cloud_api_url(env),
+        "cloud_api_key": settings.api_key,
+        "keep_alive": True,
+    }
+    if state.sandbox_id:
+        kwargs["sandbox_id"] = state.sandbox_id
+    try:
+        return OpenHandsCloudWorkspace(**kwargs)
+    except Exception as exc:  # noqa: BLE001 - the sandbox may be gone
+        if state.sandbox_id:
+            raise ControllerError(
+                "The persistent development sandbox "
+                f"{state.sandbox_id} could not be resumed: {type(exc).__name__}: {exc}"
+            ) from None
+        raise ControllerError(
+            f"Could not create the development sandbox: {type(exc).__name__}: {exc}"
+        ) from None
+
+
+def workspace_sandbox_id(workspace: Any) -> str | None:
+    """The sandbox id a workspace is actually attached to, new or resumed."""
+    for attribute in ("sandbox_id", "_sandbox_id"):
+        value = getattr(workspace, attribute, None)
+        if value:
+            return str(value)
+    return None
+
+
+def ensure_repository(
+    sandbox: Sandbox,
+    settings: "Settings",
+    state: ControllerState,
+    token: str | None,
+) -> str:
+    """Return the repository path, cloning once when it is not there yet."""
+    path = state.repo_path or DEV_REPO_DIR
+    if sandbox.run(f"test -d {shlex.quote(path)}/.git", timeout=60).exit_code == 0:
+        LOG.info("Reusing the existing working copy at %s.", path)
+    else:
+        clone_repository(sandbox, settings, token, path)
+
+    branch = state.branch or DEFAULT_DEVELOPMENT_BRANCH
+    sandbox.run(
+        f"cd {shlex.quote(path)} && "
+        f"git checkout -q -B {shlex.quote(branch)} --track "
+        f"origin/{shlex.quote(branch)} 2>/dev/null || "
+        f"git checkout -q -B {shlex.quote(branch)}",
+        timeout=120,
+    )
+    sandbox.run(
+        f"git -C {shlex.quote(path)} config user.name openhands && "
+        f"git -C {shlex.quote(path)} config user.email openhands@all-hands.dev",
+        timeout=60,
+    )
+    return path
+
+
+def repository_slug(repository: str) -> str:
+    text = repository.strip().rstrip("/")
+    if text.endswith(".git"):
+        text = text[: -len(".git")]
+    if "://" in text:
+        text = text.split("://", 1)[1]
+    if text.startswith("git@"):
+        text = text[len("git@") :].replace(":", "/", 1)
+    parts = [part for part in text.split("/") if part]
+    return "/".join(parts[-2:]).lower()
+
+
+def pull_request_belongs_to_repository(url: str, repository: str) -> bool:
+    if not url.startswith("https://"):
+        return False
+    slug = repository_slug(repository)
+    lowered = url.lower()
+    return f"github.com/{slug}/pull/" in lowered or f"github.com/{slug}/pulls/" in lowered
+
+
+def verify_repository(
+    sandbox: Sandbox, repository_path: str, settings: "Settings"
+) -> dict[str, str]:
+    """Prove the sandbox holds the expected repository before the agent runs."""
+    remote = sandbox.git(repository_path, "remote", "get-url", "origin").strip()
+    if repository_slug(remote) != repository_slug(settings.repository):
+        raise ControllerError(
+            f"The working copy's origin is {repository_slug(remote)}, not "
+            f"{repository_slug(settings.repository)}"
+        )
+    return {
+        "toplevel": sandbox.git(repository_path, "rev-parse", "--show-toplevel").strip(),
+        "remote": remote,
+        "branch": sandbox.git(repository_path, "rev-parse", "--abbrev-ref", "HEAD").strip(),
+        "dirty": sandbox.git(repository_path, "status", "--porcelain").strip(),
+        "head": sandbox.git(repository_path, "rev-parse", "HEAD").strip(),
+    }
+
+
+# --------------------------------------------------------------------------- #
+# Conversation: one identity, resumed every run
+# --------------------------------------------------------------------------- #
+
+
+def build_agent_prompt(
+    settings: "Settings", state: ControllerState, repository_path: str
+) -> str:
+    return f"""You are the Sheet Set Pro development agent for Mitchell's Metal Roofing (Bendigo, VIC).
+
+This is a continuing conversation. Earlier turns hold decisions, findings and unfinished work: read them before you start, and do not repeat work that is already done.
+
+Repository: {settings.repository}
+Working copy: {repository_path}
+Work on branch: {state.branch}
+
+The product: an offline-first roofing measurement, layout, estimating and job-management application (React, TypeScript, Vite, Capacitor, Supabase/PostGIS, MapLibre, Three.js, and Python/FastAPI for AI services). The spine is Customer -> Job -> Roof -> Measurement -> Validation -> Layout -> Materials -> Estimate -> Quote -> Invoice -> Payment.
+
+Rules that are not negotiable:
+- AI proposes, spatial systems measure, deterministic engines calculate, the operator validates. Never let AI approve a manufacturing-critical measurement.
+- Preserve measurement provenance, uncertainty, revision history, operator approvals and manufacturing release gates. Integer millimetres and cents for critical arithmetic.
+- Out of scope, permanently: accounting integrations (Xero/MYOB), supplier integrations or portals, customer portals, payroll, paid services, public deployment.
+
+THIS RUN'S TASK
+{state.next_task}
+
+HOW TO WORK
+1. Inspect the code and documentation for this task before changing anything.
+2. Make the smallest coherent change that actually completes it. Keep the existing architecture.
+3. Add or update tests. Run what applies: `npm test`, `npx tsc --noEmit`, `npm run build`, `pytest`. Fix what your change breaks.
+4. Commit on `{state.branch}` with a clear message and push it to origin.
+5. Open or update a pull request for the branch. Never merge it: feature pull requests need the owner's review.
+6. Do not touch secrets, credentials, CI permissions, billing or deployment. No new paid services.
+7. Aim to finish within 15 minutes of work and commit early, so partial progress is durable.
+8. If the task cannot be completed safely, stop and report OUTCOME: blocked with the reason.
+
+END YOUR FINAL MESSAGE WITH EXACTLY THESE FOUR LINES
+OUTCOME: progress|blocked|complete
+NEXT_TASK: <one sentence: the next concrete development task>
+SUMMARY: <one line: what you changed and verified>
+PR: <pull request URL, or none>
+"""
 
 
 @dataclass
@@ -1266,21 +1758,23 @@ def run_development_session(
             conversation.send_message(
                 build_agent_prompt(settings, state, repository_path)
             )
-            interrupted = not _run_with_budget(
-                conversation, settings.conversation_budget_seconds
-            )
             try:
-                conversation.state.refresh_from_server()
-            except Exception as exc:  # noqa: BLE001 - status is advisory
-                LOG.warning(
-                    "Could not refresh conversation state: %s", type(exc).__name__
+                conversation.run(
+                    blocking=True,
+                    poll_interval=5.0,
+                    timeout=float(settings.conversation_budget_seconds),
                 )
-            status = str(
-                getattr(
-                    conversation.execution_status, "value", conversation.execution_status
-                )
-            ).upper()
-            LOG.info("Conversation finished with status %s.", status)
+            except Exception as exc:  # noqa: BLE001 - ERROR, STUCK and timeouts
+                interrupted = True
+                LOG.warning("The turn did not finish: %s", type(exc).__name__)
+                try:
+                    conversation.stop()
+                except Exception as stop_exc:  # noqa: BLE001
+                    LOG.warning("Stopping failed: %s", type(stop_exc).__name__)
+            status = execution_status(conversation)
+            if status in {"ERROR", "STUCK", "WAITING_FOR_CONFIRMATION"}:
+                interrupted = True
+            LOG.info("Conversation finished with status %s.", status or "unknown")
             cost = _conversation_cost(conversation)
             report = parse_agent_report(final_agent_text(conversation.state.events))
         finally:
