@@ -925,6 +925,39 @@ class ApiContractTests(unittest.TestCase):
         self.assertEqual(transport.calls[0][0], "POST")
         self.assertTrue(transport.calls[0][1].endswith("/v1/auto-1/dispatch"))
 
+    def test_a_skipped_successor_is_retried_rather_than_treated_as_started(self):
+        replies = [
+            (200, json.dumps({"id": "run-1", "status": "SKIPPED"}).encode()),
+            (200, json.dumps({"id": "run-2", "status": "PENDING"}).encode()),
+        ]
+        seen = []
+
+        def transport(request, timeout):
+            seen.append(request.full_url)
+            return replies[len(seen) - 1]
+
+        with mock.patch.object(controller, "DISPATCH_RETRY_DELAY_SECONDS", 0):
+            result = controller.ApiClient(
+                api_base="https://app.all-hands.dev/api/automation",
+                api_key="k",
+                transport=transport,
+            ).dispatch("auto-1")
+
+        self.assertEqual(result["id"], "run-2")
+        self.assertEqual(len(seen), 2)
+
+    def test_dispatch_gives_up_when_every_successor_is_skipped(self):
+        def transport(request, timeout):
+            return 200, json.dumps({"id": "run-1", "status": "SKIPPED"}).encode()
+
+        with mock.patch.object(controller, "DISPATCH_RETRY_DELAY_SECONDS", 0):
+            with self.assertRaises(controller.ControllerError):
+                controller.ApiClient(
+                    api_base="https://app.all-hands.dev/api/automation",
+                    api_key="k",
+                    transport=transport,
+                ).dispatch("auto-1")
+
     def test_requests_use_bearer_authentication(self):
         seen = {}
 

@@ -50,6 +50,10 @@ source nothing posts to (`sheet-set-pro-controller`), which the Automation Servi
 requires because `trigger` is a non-nullable column. Every run after the first is
 started by the controller calling `POST /v1/{automation_id}/dispatch`.
 
+A dispatch that the service answers with `SKIPPED` did not start a run — the
+previous run's slot had not closed yet — so the controller retries it a few
+times before giving up rather than treating it as a started successor.
+
 Stopping is the default: the loop continues only on `OUTCOME: progress` with a
 verified pushed commit. `blocked`, `complete`, an unverifiable report, or an
 exception all stop the chain and leave the automation ready to be dispatched again

@@ -59,6 +59,9 @@ DEFAULT_DEVELOPMENT_BRANCH = "openhands/autonomous-dev"
 
 MAX_DISPATCH_ATTEMPTS = 3
 DISPATCH_RETRY_DELAY_SECONDS = 5
+# The service accepts a dispatch and then skips it when the previous run's slot has not closed
+# yet. A skipped successor is not a dispatched one: retry until a run really starts.
+SKIPPED_RUN_STATUSES = frozenset({"SKIPPED", "FAILED", "CANCELLED"})
 HTTP_TIMEOUT_SECONDS = 45.0
 
 ACTIVE_RUN_STATUSES = frozenset({"PENDING", "RUNNING"})
@@ -394,8 +397,6 @@ class ApiClient:
         for attempt in range(1, MAX_DISPATCH_ATTEMPTS + 1):
             try:
                 result = self.request("POST", path, {})
-                LOG.info("Dispatched the next automation run.")
-                return result if isinstance(result, dict) else {}
             except ControllerError as exc:
                 last = exc
                 LOG.error(
@@ -404,8 +405,21 @@ class ApiClient:
                     MAX_DISPATCH_ATTEMPTS,
                     exc,
                 )
-                if attempt < MAX_DISPATCH_ATTEMPTS:
-                    time.sleep(DISPATCH_RETRY_DELAY_SECONDS)
+            else:
+                payload = result if isinstance(result, dict) else {}
+                status = str(payload.get("status") or "").upper()
+                if status not in SKIPPED_RUN_STATUSES:
+                    LOG.info("Dispatched the next automation run.")
+                    return payload
+                last = ControllerError(f"the service skipped the run ({status or 'no status'})")
+                LOG.warning(
+                    "Dispatch attempt %s/%s was not started: %s",
+                    attempt,
+                    MAX_DISPATCH_ATTEMPTS,
+                    last,
+                )
+            if attempt < MAX_DISPATCH_ATTEMPTS:
+                time.sleep(DISPATCH_RETRY_DELAY_SECONDS)
         raise ControllerError(
             f"Unable to dispatch the next run: {last}" if last else "Unable to dispatch the next run"
         )
