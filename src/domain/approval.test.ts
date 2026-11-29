@@ -1,5 +1,14 @@
 import { describe, expect, it } from 'vitest';
-import { evaluateApproval, geometryApprovalFingerprint, quoteGeometryState, quoteReleaseBlocker, releaseBlocker, staleOpenQuotes } from './approval';
+import {
+  evaluateApproval,
+  geometryApprovalFingerprint,
+  invoiceGeometryState,
+  invoiceReleaseBlocker,
+  quoteGeometryState,
+  quoteReleaseBlocker,
+  releaseBlocker,
+  staleOpenQuotes,
+} from './approval';
 import { EMPTY_CATALOGUE, orderGradeBlockers } from './validation';
 import type { PlaneGeometry } from './types';
 import type { Job } from '@/data/types';
@@ -160,6 +169,26 @@ describe('quote acceptance gate', () => {
   it('refuses to accept a quote priced from an older roof revision', () => {
     const quote = { geometryFingerprint: geometryApprovalFingerprint([plane()]) };
     expect(quoteReleaseBlocker(quote, [plane({ lengthMm: 4900 })])).toMatch(/before accepting or invoicing/);
+  });
+});
+
+describe('invoice geometry stamp', () => {
+  it('is current while the invoice still bills the roof on screen', () => {
+    const planes = [plane()];
+    expect(invoiceGeometryState({ geometryFingerprint: geometryApprovalFingerprint(planes) }, planes).state).toBe('CURRENT');
+    expect(invoiceReleaseBlocker({ geometryFingerprint: geometryApprovalFingerprint(planes) }, planes)).toBeNull();
+  });
+
+  it('refuses to issue an invoice whose roof revision changed after drafting', () => {
+    const draftedFrom = [plane()];
+    const invoice = { geometryFingerprint: geometryApprovalFingerprint(draftedFrom) };
+    expect(invoiceGeometryState(invoice, [plane({ widthMm: 6100 })]).state).toBe('STALE');
+    expect(invoiceReleaseBlocker(invoice, [plane({ widthMm: 6100 })])).toMatch(/roof geometry has changed/);
+  });
+
+  it('refuses to issue an invoice that never recorded a roof revision', () => {
+    expect(invoiceGeometryState({ geometryFingerprint: null }, [plane()]).state).toBe('UNRECORDED');
+    expect(invoiceReleaseBlocker({ geometryFingerprint: null }, [plane()])).toMatch(/does not record the roof revision/);
   });
 });
 

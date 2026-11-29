@@ -34,6 +34,7 @@ const invoice = (status: Invoice['status'], totalCents: number): Invoice => ({
   dueDate: null,
   voidReason: null,
   fingerprint: '',
+  geometryFingerprint: null,
   createdAt: '2026-11-26T00:00:00.000Z',
 });
 

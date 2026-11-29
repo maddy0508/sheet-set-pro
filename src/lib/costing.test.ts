@@ -38,6 +38,7 @@ const invoice = (overrides: Partial<Invoice> = {}): Invoice => ({
   dueDate: null,
   voidReason: null,
   fingerprint: 'abc',
+  geometryFingerprint: null,
   createdAt: '2026-11-20T00:00:00.000Z',
   ...overrides,
 });

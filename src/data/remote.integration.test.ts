@@ -83,6 +83,7 @@ const invoice: Invoice = {
   dueDate: '2026-12-10T00:00:00.000Z',
   voidReason: null,
   fingerprint: 'fp-invoice-1',
+  geometryFingerprint: quote.geometryFingerprint,
   snapshot: null,
   createdAt: stamp,
 };
@@ -209,6 +210,7 @@ run('persistence over the real API', () => {
     expect(reloaded.quotes[0].lines).toEqual(quote.lines);
     expect(reloaded.quotes[0].geometryFingerprint).toBe(quote.geometryFingerprint);
     expect(reloaded.invoices[0].totals).toEqual(invoice.totals);
+    expect(reloaded.invoices[0].geometryFingerprint).toBe(invoice.geometryFingerprint);
     expect(reloaded.measurements[0].valueMm).toBe(3600);
     expect(reloaded.measurements[0].grade).toBe('ORDER_GRADE');
 

@@ -45,10 +45,12 @@ export function releaseBlocker(record: ApprovalRecord, planes: readonly PlaneGeo
   return approval.state === 'CURRENT' ? null : approval.reason;
 }
 
-export type QuoteGeometryState =
+export type GeometryRevisionState =
   | { state: 'CURRENT'; reason: string }
   | { state: 'STALE'; reason: string }
   | { state: 'UNRECORDED'; reason: string };
+
+export type QuoteGeometryState = GeometryRevisionState;
 
 /**
  * A quote was priced from one roof revision. Comparing its stamped fingerprint with
@@ -58,7 +60,7 @@ export type QuoteGeometryState =
 export function quoteGeometryState(
   quote: { geometryFingerprint: string | null },
   planes: readonly PlaneGeometry[],
-): QuoteGeometryState {
+): GeometryRevisionState {
   if (!quote.geometryFingerprint) {
     return {
       state: 'UNRECORDED',
@@ -73,6 +75,36 @@ export function quoteGeometryState(
     };
   }
   return { state: 'CURRENT', reason: 'This quote was priced from the current roof revision.' };
+}
+
+/** An invoice bills one roof revision, stamped from the quote it was drafted from. */
+export function invoiceGeometryState(
+  invoice: { geometryFingerprint: string | null },
+  planes: readonly PlaneGeometry[],
+): GeometryRevisionState {
+  if (!invoice.geometryFingerprint) {
+    return {
+      state: 'UNRECORDED',
+      reason: 'This invoice does not record the roof revision it bills. Draft a new invoice from a current quote.',
+    };
+  }
+  if (invoice.geometryFingerprint !== geometryApprovalFingerprint(planes)) {
+    return {
+      state: 'STALE',
+      reason:
+        'The roof geometry has changed since this invoice was drafted. Draft a new invoice from a current quote before issuing it.',
+    };
+  }
+  return { state: 'CURRENT', reason: 'This invoice bills the current roof revision.' };
+}
+
+/** Invoice issue is blocked unless the invoice still bills the roof on screen. */
+export function invoiceReleaseBlocker(
+  invoice: { geometryFingerprint: string | null },
+  planes: readonly PlaneGeometry[],
+): string | null {
+  const geometry = invoiceGeometryState(invoice, planes);
+  return geometry.state === 'CURRENT' ? null : geometry.reason;
 }
 
 /** Invoice drafting and issue are blocked unless the quote still describes this roof. */

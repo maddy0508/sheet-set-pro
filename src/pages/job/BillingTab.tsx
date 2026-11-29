@@ -4,6 +4,7 @@ import { formatCents } from '@/domain/units';
 import { Badge, Card, EmptyState, Field, Modal, Notice, SelectInput, Stat, TextInput, UnitInput } from '@/ui';
 import { IconAlert, IconCash, IconCheck, IconDoc } from '@/ui/icons';
 import { invoiceDocument } from '@/lib/document';
+import { invoiceGeometryState, invoiceReleaseBlocker } from '@/domain/approval';
 import { downloadPdf } from '@/lib/pdf';
 import type { Invoice } from '@/data/types';
 import type { JobTabProps } from './types';
@@ -75,6 +76,10 @@ export function BillingTab({ job, profile }: JobTabProps) {
       })
     : null;
   const acceptedQuote = quotes.find((q) => q.status === 'accepted') ?? null;
+  const jobPlanes = state.planes.filter((plane) => plane.jobId === job.id);
+  const revisionByInvoice = new Map(invoices.map((invoice) => [invoice.id, invoiceGeometryState(invoice, jobPlanes)]));
+  const staleInvoices = invoices.filter((invoice) => revisionByInvoice.get(invoice.id)?.state === 'STALE');
+  const unrecordedInvoices = invoices.filter((invoice) => revisionByInvoice.get(invoice.id)?.state === 'UNRECORDED');
 
   const saveInvoicePdf = (invoiceId: string) => {
     const invoice = invoices.find((candidate) => candidate.id === invoiceId);
@@ -147,6 +152,18 @@ export function BillingTab({ job, profile }: JobTabProps) {
           {feedback}
         </Notice>
       )}
+      {staleInvoices.length > 0 && (
+        <Notice tone="warn" icon={<IconAlert />}>
+          {staleInvoices.map((invoice) => invoice.number).join(', ')} bills a roof revision that has changed. Draft a
+          new invoice from a current quote before issuing it.
+        </Notice>
+      )}
+      {unrecordedInvoices.length > 0 && (
+        <Notice tone="warn" icon={<IconAlert />}>
+          {unrecordedInvoices.map((invoice) => invoice.number).join(', ')} does not record the roof revision it bills.
+          Draft a new invoice from a current quote before issuing it.
+        </Notice>
+      )}
 
       <div className="grid grid-4">
         <Stat label="Invoiced" value={formatCents(invoicedTotal)} hint={`${issuedInvoices.length} issued`} />
@@ -207,6 +224,8 @@ export function BillingTab({ job, profile }: JobTabProps) {
               <tbody>
                 {invoices.map((invoice) => {
                   const allocated = allocationSums.byInvoice.get(invoice.id) ?? 0;
+                  const revision = revisionByInvoice.get(invoice.id);
+                  const releaseBlocker = invoiceReleaseBlocker(invoice, jobPlanes);
                   return (
                     <tr key={invoice.id}>
                       <td>
@@ -221,12 +240,21 @@ export function BillingTab({ job, profile }: JobTabProps) {
                         <Badge tone={invoice.status === 'issued' ? 'warn' : invoice.status === 'voided' ? 'danger' : 'neutral'}>
                           {invoice.status}
                         </Badge>
+                        {revision && revision.state !== 'CURRENT' && (
+                          <span title={revision.reason} style={{ marginLeft: 6 }}>
+                            <Badge tone={revision.state === 'STALE' ? 'warn' : 'neutral'}>
+                              {revision.state === 'STALE' ? 'Roof changed' : 'Revision unrecorded'}
+                            </Badge>
+                          </span>
+                        )}
                       </td>
                       <td className="actions">
                         {invoice.status === 'draft' && (
                           <button
                             type="button"
                             className="btn btn-primary btn-sm"
+                            disabled={Boolean(releaseBlocker)}
+                            title={releaseBlocker ?? undefined}
                             onClick={() => {
                               const result = actions.issueInvoice(invoice.id);
                               setFeedback(result.ok ? '' : (result.message ?? 'The invoice was not issued.'));

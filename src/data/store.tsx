@@ -24,7 +24,13 @@ import { loadWorkspace, persistStateChange } from './remote';
 import { computeTotals } from '@/domain/pricing';
 import { checkAllocation, checkInvoiceVoid, checkPaymentAmount, decideGst } from '@/domain/commercial';
 import { fingerprint } from '@/domain/units';
-import { geometryApprovalFingerprint, quoteGeometryState, quoteReleaseBlocker, releaseBlocker } from '@/domain/approval';
+import {
+  geometryApprovalFingerprint,
+  invoiceReleaseBlocker,
+  quoteGeometryState,
+  quoteReleaseBlocker,
+  releaseBlocker,
+} from '@/domain/approval';
 import { planRunMm } from '@/domain/roof3d';
 import { captureInvoiceSnapshot, captureQuoteSnapshot } from '@/lib/document';
 import type { EvidenceKind, FlashingKind, MeasurementGrade, SourceType } from '@/domain/types';
@@ -686,6 +692,7 @@ export function AppStoreProvider({ children }: { children: ReactNode }) {
             dueDate: null,
             voidReason: null,
             fingerprint: '',
+            geometryFingerprint: quote?.geometryFingerprint ?? null,
             snapshot: null,
             createdAt: nowIso(),
           };
@@ -703,6 +710,11 @@ export function AppStoreProvider({ children }: { children: ReactNode }) {
         const candidate = current.invoices.find((i) => i.id === invoiceId);
         if (!candidate) return { ok: false, message: 'Invoice not found.' };
         if (candidate.status !== 'draft') return { ok: false, message: `${candidate.number} has already been ${candidate.status}.` };
+        const geometryBlocker = invoiceReleaseBlocker(
+          candidate,
+          current.planes.filter((plane) => plane.jobId === candidate.jobId),
+        );
+        if (geometryBlocker) return { ok: false, message: geometryBlocker };
         if (candidate.quoteId) {
           const quote = current.quotes.find((q) => q.id === candidate.quoteId);
           if (!quote) return { ok: false, message: 'The quote this invoice came from no longer exists.' };

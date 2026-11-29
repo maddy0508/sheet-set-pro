@@ -112,6 +112,7 @@ const draftInvoice: Invoice = {
   dueDate: '2026-12-09T02:15:00.000Z',
   voidReason: null,
   fingerprint: '',
+  geometryFingerprint: '0123456789abcdef',
   snapshot: null,
   createdAt: '2026-11-25T02:15:00.000Z',
 };

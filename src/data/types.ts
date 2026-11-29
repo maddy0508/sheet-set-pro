@@ -216,6 +216,8 @@ export type Invoice = {
   dueDate: string | null;
   voidReason: string | null;
   fingerprint: string;
+  /** Roof revision this invoice bills, copied from the source quote when it is drafted. */
+  geometryFingerprint: string | null;
   /** Captured at issue; null on a draft or on a document issued before snapshots existed. */
   snapshot: DocumentSnapshot | null;
   createdAt: string;

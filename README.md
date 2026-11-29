@@ -52,10 +52,12 @@ npm run typecheck
   geometry it was given for. Editing a plane afterwards leaves the approval visibly stale until the
   operator reviews and approves the new revision, and no quote or supplier order can be released
   against a stale revision. Issued quotes carry the same fingerprint, so a quote whose priced revision
-  no longer matches the roof cannot be accepted, drafted into an invoice, or issued. The dashboard
-  attention list flags any issued or accepted quote that needs re-pricing, with a link straight to the
-  job's commercial tab. Re-pricing there carries the quote's line order and quoted unit rates onto the
-  current geometry as a new estimate revision, leaving the original quote on record.
+  no longer matches the roof cannot be accepted, drafted into an invoice, or issued. Invoices copy
+  the quote's fingerprint when drafted and are refused at issue if the roof has changed since, so a
+  stale invoice cannot be sent. The dashboard attention list flags any issued or accepted quote that
+  needs re-pricing, with a link straight to the job's commercial tab. Re-pricing there carries the
+  quote's line order and quoted unit rates onto the current geometry as a new estimate revision,
+  leaving the original quote on record.
 - **Failures are explicit.** Missing rules produce named codes and excluded lines, never zeros.
 
 ## Storage
