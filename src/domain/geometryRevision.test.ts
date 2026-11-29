@@ -12,6 +12,7 @@ import {
   type GeometryProvenance,
   type GeometryRevision,
 } from './geometryRevision';
+import type { ImageryRecord } from './imagery';
 import { degToMicro } from './units';
 
 const PITCH_225 = degToMicro(22.5);
@@ -22,6 +23,15 @@ const RECT: OutlinePoint[] = [
   { xMm: 6000, yMm: 4000 },
   { xMm: 0, yMm: 4000 },
 ];
+
+const NEARMAP: ImageryRecord = {
+  source: 'aerial_provider',
+  provider: 'Nearmap',
+  capturedAt: '2026-10-14',
+  licence: 'measurement_permitted',
+  attribution: '© Nearmap Ltd',
+  reference: 'synthetic-aerial.jpg',
+};
 
 /** Aerial provenance with a declared scale: the ordinary path from the AI proposal. */
 const AERIAL: GeometryProvenance = {
@@ -38,6 +48,7 @@ const AERIAL: GeometryProvenance = {
     { name: 'SAM 2.1', version: 'fixture-1.0' },
   ],
   capturedAt: '2026-11-20T02:00:00.000Z',
+  imagery: NEARMAP,
   method: 'Synthetic imagery with a declared 100 mm per pixel scale.',
 };
 
@@ -50,6 +61,7 @@ const MANUAL: GeometryProvenance = {
   groundSampleMmPerPx: null,
   georeferencing: 'none',
   aiModels: [],
+  imagery: null,
   method: 'Entered on site.',
 };
 
@@ -272,5 +284,35 @@ describe('an accepted revision is the record of what the roof is', () => {
     expect(revision.aiProposal?.planes).toHaveLength(2);
     expect(revision.planes).toHaveLength(3);
     expect(revision.operatorEdits).toBe(3);
+  });
+});
+
+describe('aerial geometry records the imagery it was traced from', () => {
+  it('keeps the imagery record with the revision', () => {
+    const revision = buildRevision(draft());
+    expect(revision.provenance.imagery).toEqual(NEARMAP);
+  });
+
+  it('refuses to accept aerial geometry whose imagery licence is not recorded', () => {
+    const revision = buildRevision(draft({ provenance: { ...AERIAL, imagery: { ...NEARMAP, licence: 'unknown' } } }));
+    expect(revision.readiness.state).toBe('BLOCKED');
+    expect(revision.readiness.blocking.join(' ')).toMatch(/licen[cs]e is not recorded/i);
+  });
+
+  it('refuses to accept aerial geometry that names no imagery at all', () => {
+    const revision = buildRevision(draft({ provenance: { ...AERIAL, imagery: null } }));
+    expect(revision.readiness.state).toBe('BLOCKED');
+    expect(revision.readiness.blocking.join(' ')).toMatch(/where the aerial imagery came from/i);
+  });
+
+  it('warns, without blocking, when the imagery is reference only', () => {
+    const revision = buildRevision(draft({ provenance: { ...AERIAL, imagery: { ...NEARMAP, licence: 'reference_only' } } }));
+    expect(revision.readiness.state).toBe('READY');
+    expect(revision.readiness.warnings.join(' ')).toMatch(/reference only/i);
+  });
+
+  it('never asks a manual geometry for imagery', () => {
+    const revision = buildRevision(draft({ provenance: MANUAL }));
+    expect(revision.readiness.state).toBe('READY');
   });
 });

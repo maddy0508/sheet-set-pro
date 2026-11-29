@@ -183,6 +183,7 @@ describe('summaries the operator reads', () => {
           controlPointResidualRm: null,
           aiModels: [],
           capturedAt: null,
+          imagery: null,
           method: 'Entered on site.',
         },
         aiProposal: null,
@@ -197,5 +198,86 @@ describe('summaries the operator reads', () => {
     expect(summary[0].title).toBe('Revision 3');
     expect(summary[0].detail).toContain('accepted');
     expect(summary[0].detail).toContain('26.00 m²');
+  });
+});
+
+describe('a revision that came from imagery says which imagery', () => {
+  const base = {
+    id: 'r2',
+    jobId: 'j1',
+    revision: 4,
+    state: 'DRAFT' as const,
+    outline: OUTLINE,
+    planes: PLANES,
+    features: [],
+    metrics: {
+      outlineAreaMm2: 24_000_000,
+      perimeterMm: 20_000,
+      planAreaMm2: 24_000_000,
+      slopeAreaMm2: 26_000_000,
+      planeCount: 2,
+      minPitchMicrodeg: 22_500_000,
+      maxPitchMicrodeg: 22_500_000,
+    },
+    readiness: { state: 'READY' as const, blocking: [], warnings: [] },
+    aiProposal: null,
+    operatorEdits: 0,
+    fingerprint: 'abc',
+    createdAt: '2026-11-28T00:00:00.000Z',
+    acceptedAt: null,
+    supersededById: null,
+  };
+
+  it('names the source, the capture date and the licence', () => {
+    const [row] = revisionSummary([
+      {
+        ...base,
+        provenance: {
+          kind: 'aerial',
+          imageRef: 'nearmap.jpg',
+          imageWidthPx: 4000,
+          imageHeightPx: 3000,
+          groundSampleMmPerPx: 100,
+          crsEpsg: 7855,
+          georeferencing: 'declared_gsd',
+          controlPointResidualRm: null,
+          aiModels: [],
+          capturedAt: '2026-10-14',
+          imagery: {
+            source: 'aerial_provider',
+            provider: 'Nearmap',
+            capturedAt: '2026-10-14',
+            licence: 'measurement_permitted',
+            attribution: '© Nearmap Ltd',
+            reference: 'nearmap.jpg',
+          },
+          method: 'AI roof outline from calibrated imagery.',
+        },
+      },
+    ]);
+    expect(row.detail).toContain('Nearmap, captured 2026-10-14, licensed for measurement');
+  });
+
+  it('says nothing about imagery for geometry entered on site', () => {
+    const [row] = revisionSummary([
+      {
+        ...base,
+        provenance: {
+          kind: 'manual',
+          imageRef: null,
+          imageWidthPx: null,
+          imageHeightPx: null,
+          groundSampleMmPerPx: null,
+          crsEpsg: null,
+          georeferencing: 'none',
+          controlPointResidualRm: null,
+          aiModels: [],
+          capturedAt: null,
+          imagery: null,
+          method: 'Entered on site.',
+        },
+      },
+    ]);
+    expect(row.detail).not.toContain('No imagery recorded');
   });
 });

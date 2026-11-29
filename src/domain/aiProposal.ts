@@ -8,6 +8,7 @@ import {
   type PlaneDraft,
 } from './roofPlanes';
 import type { GeometryProvenance } from './geometryRevision';
+import type { ImageryRecord } from './imagery';
 import type { Fall } from './roof3d';
 
 /**
@@ -37,6 +38,8 @@ export type ProposalInput = {
   strategy?: DivideStrategy;
   /** Plan-frame origin in map metres. Defaults to the candidate's north-west corner. */
   origin?: { east: number; north: number };
+  /** Where the imagery came from and what its licence allows. Null when the operator has not said. */
+  imagery?: ImageryRecord | null;
 };
 
 export type ProposalResult = {
@@ -82,7 +85,11 @@ function asPixels(candidate: Candidate): [number, number][] | null {
   );
 }
 
-function proposalProvenance(analysis: AnalysisResult, transform: AffineTransform | null): GeometryProvenance {
+function proposalProvenance(
+  analysis: AnalysisResult,
+  transform: AffineTransform | null,
+  imagery: ImageryRecord | null,
+): GeometryProvenance {
   const image = analysis.image;
   return {
     kind: 'aerial',
@@ -94,7 +101,8 @@ function proposalProvenance(analysis: AnalysisResult, transform: AffineTransform
     georeferencing: transform ? 'declared_gsd' : 'none',
     controlPointResidualRm: null,
     aiModels: analysis.provenance.map((model) => ({ name: model.name, version: model.version })),
-    capturedAt: null,
+    capturedAt: imagery?.capturedAt ?? null,
+    imagery,
     method: transform
       ? 'AI roof outline from calibrated imagery, corrected by the operator.'
       : 'AI roof outline in image space. No ground scale, so no measurement has been made.',
@@ -104,7 +112,7 @@ function proposalProvenance(analysis: AnalysisResult, transform: AffineTransform
 export function proposeGeometry(input: ProposalInput): ProposalResult {
   const warnings: string[] = [];
   const blockers: ProposalBlocker[] = [];
-  const provenance = proposalProvenance(input.analysis, input.transform);
+  const provenance = proposalProvenance(input.analysis, input.transform, input.imagery ?? null);
 
   const candidate = findCandidate(input.analysis, input.candidateId);
   if (!candidate) {

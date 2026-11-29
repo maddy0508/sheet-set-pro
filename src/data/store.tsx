@@ -59,6 +59,7 @@ import {
   type GeometryRevision,
 } from '@/domain/geometryRevision';
 import type { AiProposal } from '@/domain/geometryRevision';
+import type { ImageryRecord } from '@/domain/imagery';
 import type { AffineTransform } from '@/domain/geo';
 import type { AnalysisResult } from '@/data/aiService';
 import type { OutlinePoint } from '@/domain/outline';
@@ -92,6 +93,8 @@ export type StagedAerialOutline = {
   candidateId: string;
   transform: AffineTransform;
   imageRef: string | null;
+  /** Where the imagery came from and what its licence allows. Carried into the geometry provenance. */
+  imagery: ImageryRecord | null;
 };
 
 /**

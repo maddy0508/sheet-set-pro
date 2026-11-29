@@ -1,3 +1,4 @@
+import { imageryIssues, type ImageryRecord } from './imagery';
 import type { Plane } from '@/data/types';
 import {
   outlineAreaMm2,
@@ -44,6 +45,8 @@ export type GeometryProvenance = {
   controlPointResidualRm: number | null;
   aiModels: { name: string; version: string }[];
   capturedAt: string | null;
+  /** The imagery the outline was traced over. Aerial geometry cannot be accepted without it. */
+  imagery: ImageryRecord | null;
   /** What the geometry is based on, in the operator's words. */
   method: string;
 };
@@ -152,11 +155,16 @@ export function buildRevision(input: BuildRevisionInput): GeometryRevision {
   const features = applyFeatureOverrides(planeFeatures(planes), input.featureOverrides ?? []);
   const readinessBase = geometryReadiness(outline, planes);
   const scaleIssue = assertScale(input.provenance);
-  const blocking = scaleIssue ? [scaleIssue, ...readinessBase.blocking] : readinessBase.blocking;
+  const imagery = input.provenance.kind === 'aerial' ? imageryIssues(input.provenance.imagery) : { blocking: [], warnings: [] };
+  const blocking = [
+    ...(scaleIssue ? [scaleIssue] : []),
+    ...imagery.blocking,
+    ...readinessBase.blocking,
+  ];
   const readiness: GeometryReadinessState = {
     state: blocking.length === 0 ? 'READY' : 'BLOCKED',
     blocking,
-    warnings: readinessBase.warnings,
+    warnings: [...readinessBase.warnings, ...imagery.warnings],
   };
 
   return {
