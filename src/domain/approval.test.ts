@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { evaluateApproval, geometryApprovalFingerprint, quoteGeometryState, releaseBlocker } from './approval';
+import { evaluateApproval, geometryApprovalFingerprint, quoteGeometryState, quoteReleaseBlocker, releaseBlocker } from './approval';
 import { EMPTY_CATALOGUE, orderGradeBlockers } from './validation';
 import type { PlaneGeometry } from './types';
 import type { Job } from '@/data/types';
@@ -134,6 +134,20 @@ describe('quote geometry stamp', () => {
 
   it('reports a quote without a stamp as unrecorded rather than assuming it matches', () => {
     expect(quoteGeometryState({ geometryFingerprint: null }, [plane()]).state).toBe('UNRECORDED');
+  });
+
+  it('lets an invoice be drafted from a quote that still matches the roof', () => {
+    const planes = [plane()];
+    expect(quoteReleaseBlocker({ geometryFingerprint: geometryApprovalFingerprint(planes) }, planes)).toBeNull();
+  });
+
+  it('blocks an invoice from a quote priced from different geometry', () => {
+    const quote = { geometryFingerprint: geometryApprovalFingerprint([plane()]) };
+    expect(quoteReleaseBlocker(quote, [plane({ widthMm: 6100 })])).toMatch(/roof geometry has changed/);
+  });
+
+  it('blocks an invoice from a quote with no recorded geometry', () => {
+    expect(quoteReleaseBlocker({ geometryFingerprint: null }, [plane()])).toMatch(/before roof revisions were stamped/);
   });
 });
 

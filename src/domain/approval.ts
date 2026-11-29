@@ -69,10 +69,19 @@ export function quoteGeometryState(
     return {
       state: 'STALE',
       reason:
-        'The roof geometry has changed since this quote was priced. Issue a new quote from the current revision before accepting it.',
+        'The roof geometry has changed since this quote was priced. Issue a new quote from the current revision before accepting or invoicing it.',
     };
   }
   return { state: 'CURRENT', reason: 'This quote was priced from the current roof revision.' };
+}
+
+/** Invoice drafting and issue are blocked unless the quote still describes this roof. */
+export function quoteReleaseBlocker(
+  quote: { geometryFingerprint: string | null },
+  planes: readonly PlaneGeometry[],
+): string | null {
+  const geometry = quoteGeometryState(quote, planes);
+  return geometry.state === 'CURRENT' ? null : geometry.reason;
 }
 
 export function evaluateApproval(record: ApprovalRecord, planes: readonly PlaneGeometry[]): ApprovalState {

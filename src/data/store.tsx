@@ -24,7 +24,7 @@ import { loadWorkspace, persistStateChange } from './remote';
 import { computeTotals } from '@/domain/pricing';
 import { checkAllocation, checkInvoiceVoid, checkPaymentAmount, decideGst } from '@/domain/commercial';
 import { fingerprint } from '@/domain/units';
-import { geometryApprovalFingerprint, releaseBlocker } from '@/domain/approval';
+import { geometryApprovalFingerprint, quoteReleaseBlocker, releaseBlocker } from '@/domain/approval';
 import { planRunMm } from '@/domain/roof3d';
 import { captureInvoiceSnapshot, captureQuoteSnapshot } from '@/lib/document';
 import type { EvidenceKind, FlashingKind, MeasurementGrade, SourceType } from '@/domain/types';
@@ -101,7 +101,7 @@ export type Actions = {
   saveEstimate: (jobId: string, lines: DocLine[], marginBp: number, labourCents: number) => Estimate;
   issueQuote: (jobId: string, estimateId: string, validUntil: string | null) => { ok: boolean; message?: string };
   setQuoteStatus: (quoteId: string, status: Quote['status']) => void;
-  createInvoice: (jobId: string, quoteId: string | null) => void;
+  createInvoice: (jobId: string, quoteId: string | null) => { ok: boolean; message?: string };
   issueInvoice: (invoiceId: string) => { ok: boolean; message?: string };
   voidInvoice: (invoiceId: string, reason: string) => { ok: boolean; message?: string };
   addPayment: (
@@ -609,7 +609,15 @@ export function AppStoreProvider({ children }: { children: ReactNode }) {
           };
         }),
 
-      createInvoice: (jobId, quoteId) =>
+      createInvoice: (jobId, quoteId) => {
+        const current = stateRef.current;
+        const quote = quoteId ? current.quotes.find((q) => q.id === quoteId) : null;
+        if (quoteId && !quote) return { ok: false, message: 'Quote not found.' };
+        if (quote && quote.jobId !== jobId) return { ok: false, message: 'That quote belongs to a different job.' };
+        if (quote) {
+          const blocker = quoteReleaseBlocker(quote, current.planes.filter((plane) => plane.jobId === jobId));
+          if (blocker) return { ok: false, message: blocker };
+        }
         commit((prev) => {
           const quote = prev.quotes.find((q) => q.id === quoteId);
           const invoice: Invoice = {
@@ -634,13 +642,21 @@ export function AppStoreProvider({ children }: { children: ReactNode }) {
             invoices: [invoice, ...prev.invoices],
             activity: withActivity(prev, 'invoice.drafted', 'invoice', invoice.id, `${invoice.number} drafted.`),
           };
-        }),
+        });
+        return { ok: true };
+      },
 
       issueInvoice: (invoiceId) => {
         const current = stateRef.current;
         const candidate = current.invoices.find((i) => i.id === invoiceId);
         if (!candidate) return { ok: false, message: 'Invoice not found.' };
         if (candidate.status !== 'draft') return { ok: false, message: `${candidate.number} has already been ${candidate.status}.` };
+        if (candidate.quoteId) {
+          const quote = current.quotes.find((q) => q.id === candidate.quoteId);
+          if (!quote) return { ok: false, message: 'The quote this invoice came from no longer exists.' };
+          const blocker = quoteReleaseBlocker(quote, current.planes.filter((plane) => plane.jobId === candidate.jobId));
+          if (blocker) return { ok: false, message: blocker };
+        }
         const gst = decideGst(current.company);
         if (!gst.ok) return { ok: false, message: gst.message };
         const gstApplied = gst.applied;

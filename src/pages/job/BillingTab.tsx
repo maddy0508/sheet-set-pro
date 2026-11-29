@@ -170,7 +170,10 @@ export function BillingTab({ job, profile }: JobTabProps) {
           <button
             type="button"
             className="btn btn-primary btn-sm"
-            onClick={() => actions.createInvoice(job.id, acceptedQuote?.id ?? quotes[0]?.id ?? null)}
+            onClick={() => {
+              const result = actions.createInvoice(job.id, acceptedQuote?.id ?? quotes[0]?.id ?? null);
+              if (!result.ok) setFeedback(result.message ?? 'The invoice was not drafted.');
+            }}
             disabled={quotes.length === 0}
           >
             <IconDoc size={13} />
