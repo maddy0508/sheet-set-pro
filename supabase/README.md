@@ -15,6 +15,7 @@ stale tab or a hand-written request cannot break them.
 | A signed-in stranger sees nothing | No membership row, so every policy denies |
 | Issued quotes are frozen | Trigger permits only the acceptance status to change |
 | Issued invoices are frozen | Trigger permits only voiding, with a reason |
+| A stale draft invoice is superseded, not edited | `status` gains `superseded`; `invoices_superseded_link` requires the replacement invoice, and the trigger freezes a superseded row |
 | Invoices are never deleted | Trigger rejects every delete |
 | Measurements are superseded, not rewritten | Trigger freezes the value, evidence and grade; `is_active` may go true → false |
 | Evidence is permanent | Trigger rejects edits to the source and deletes |

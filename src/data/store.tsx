@@ -25,8 +25,10 @@ import { computeTotals } from '@/domain/pricing';
 import { checkAllocation, checkInvoiceVoid, checkPaymentAmount, decideGst } from '@/domain/commercial';
 import { fingerprint } from '@/domain/units';
 import {
+  currentInvoiceQuote,
   geometryApprovalFingerprint,
   invoiceReleaseBlocker,
+  invoiceSupersedeBlocker,
   quoteGeometryState,
   quoteReleaseBlocker,
   releaseBlocker,
@@ -114,6 +116,8 @@ export type Actions = {
   issueQuote: (jobId: string, estimateId: string, validUntil: string | null) => { ok: boolean; message?: string };
   setQuoteStatus: (quoteId: string, status: Quote['status']) => { ok: boolean; message?: string };
   createInvoice: (jobId: string, quoteId: string | null) => { ok: boolean; message?: string };
+  /** Replaces a stale draft with a fresh draft from the current quote, keeping the old one on record. */
+  supersedeInvoice: (invoiceId: string, quoteId?: string | null) => { ok: boolean; message?: string };
   issueInvoice: (invoiceId: string) => { ok: boolean; message?: string };
   voidInvoice: (invoiceId: string, reason: string) => { ok: boolean; message?: string };
   addPayment: (
@@ -299,6 +303,26 @@ export function AppStoreProvider({ children }: { children: ReactNode }) {
       const max = numbers.length > 0 ? Math.max(...numbers) : 0;
       return `${prefix}-${String(max + 1).padStart(4, '0')}`;
     };
+
+    const buildDraftInvoice = (prev: AppState, jobId: string, quote: Quote | null): Invoice => ({
+      id: uid(),
+      jobId,
+      number: nextDocNumber('INV', prev.invoices),
+      quoteId: quote?.id ?? null,
+      status: 'draft',
+      lines: quote?.lines ?? [],
+      totals: quote?.totals ?? { subtotalCents: 0, gstCents: 0, totalCents: 0 },
+      gstRegisteredSnapshot: prev.company.gstRegistered,
+      gstRateBp: prev.company.gstRateBp,
+      issuedAt: null,
+      dueDate: null,
+      voidReason: null,
+      fingerprint: '',
+      geometryFingerprint: quote?.geometryFingerprint ?? null,
+      supersededByInvoiceId: null,
+      snapshot: null,
+      createdAt: nowIso(),
+    });
 
     return {
       updateCompany: (patch) =>
@@ -677,29 +701,62 @@ export function AppStoreProvider({ children }: { children: ReactNode }) {
           if (blocker) return { ok: false, message: blocker };
         }
         commit((prev) => {
-          const quote = prev.quotes.find((q) => q.id === quoteId);
-          const invoice: Invoice = {
-            id: uid(),
-            jobId,
-            number: nextDocNumber('INV', prev.invoices),
-            quoteId,
-            status: 'draft',
-            lines: quote?.lines ?? [],
-            totals: quote?.totals ?? { subtotalCents: 0, gstCents: 0, totalCents: 0 },
-            gstRegisteredSnapshot: prev.company.gstRegistered,
-            gstRateBp: prev.company.gstRateBp,
-            issuedAt: null,
-            dueDate: null,
-            voidReason: null,
-            fingerprint: '',
-            geometryFingerprint: quote?.geometryFingerprint ?? null,
-            snapshot: null,
-            createdAt: nowIso(),
-          };
+          const quote = prev.quotes.find((q) => q.id === quoteId) ?? null;
+          const invoice = buildDraftInvoice(prev, jobId, quote);
           return {
             ...prev,
             invoices: [invoice, ...prev.invoices],
             activity: withActivity(prev, 'invoice.drafted', 'invoice', invoice.id, `${invoice.number} drafted.`),
+          };
+        });
+        return { ok: true };
+      },
+
+      supersedeInvoice: (invoiceId, quoteId) => {
+        const current = stateRef.current;
+        const invoice = current.invoices.find((i) => i.id === invoiceId);
+        if (!invoice) return { ok: false, message: 'Invoice not found.' };
+        const jobPlanes = current.planes.filter((plane) => plane.jobId === invoice.jobId);
+        const supersedeBlocker = invoiceSupersedeBlocker(invoice, jobPlanes);
+        if (supersedeBlocker) return { ok: false, message: supersedeBlocker };
+
+        const jobQuotes = current.quotes.filter((q) => q.jobId === invoice.jobId);
+        const requested = quoteId ? jobQuotes.find((q) => q.id === quoteId) : null;
+        if (quoteId && !requested) return { ok: false, message: 'That quote belongs to a different job.' };
+        const quote = requested ?? currentInvoiceQuote(jobQuotes, jobPlanes);
+        if (!quote) {
+          return {
+            ok: false,
+            message:
+              'No current quote describes this roof revision. Re-price a stale quote and issue it before drafting a replacement invoice.',
+          };
+        }
+        const quoteBlocker = quoteReleaseBlocker(quote, jobPlanes);
+        if (quoteBlocker) return { ok: false, message: quoteBlocker };
+
+        commit((prev) => {
+          const oldInvoice = prev.invoices.find((i) => i.id === invoiceId);
+          const sourceQuote = prev.quotes.find((q) => q.id === quote.id);
+          if (!oldInvoice || oldInvoice.status !== 'draft' || !sourceQuote) return prev;
+          const replacement = buildDraftInvoice(prev, oldInvoice.jobId, sourceQuote);
+          const superseded: Invoice = { ...oldInvoice, status: 'superseded', supersededByInvoiceId: replacement.id };
+          const drafted = withActivity(
+            prev,
+            'invoice.drafted',
+            'invoice',
+            replacement.id,
+            `${replacement.number} drafted to replace ${oldInvoice.number}.`,
+          );
+          return {
+            ...prev,
+            invoices: [replacement, ...prev.invoices.map((i) => (i.id === oldInvoice.id ? superseded : i))],
+            activity: withActivity(
+              { ...prev, activity: drafted },
+              'invoice.superseded',
+              'invoice',
+              oldInvoice.id,
+              `${oldInvoice.number} superseded by ${replacement.number} after the roof revision changed.`,
+            ),
           };
         });
         return { ok: true };

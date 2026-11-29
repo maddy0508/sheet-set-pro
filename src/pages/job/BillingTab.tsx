@@ -4,7 +4,7 @@ import { formatCents } from '@/domain/units';
 import { Badge, Card, EmptyState, Field, Modal, Notice, SelectInput, Stat, TextInput, UnitInput } from '@/ui';
 import { IconAlert, IconCash, IconCheck, IconDoc } from '@/ui/icons';
 import { invoiceDocument } from '@/lib/document';
-import { invoiceGeometryState, invoiceReleaseBlocker } from '@/domain/approval';
+import { currentInvoiceQuote, invoiceGeometryState, invoiceReleaseBlocker } from '@/domain/approval';
 import { downloadPdf } from '@/lib/pdf';
 import type { Invoice } from '@/data/types';
 import type { JobTabProps } from './types';
@@ -60,7 +60,7 @@ export function BillingTab({ job, profile }: JobTabProps) {
   })();
   const balanceOf = (invoice: Invoice): number => {
     const allocated = allocationSums.byInvoice.get(invoice.id) ?? 0;
-    if (invoice.status === 'voided') return 0;
+    if (invoice.status === 'voided' || invoice.status === 'superseded') return 0;
     if (invoice.status === 'issued') return invoice.totals.totalCents - allocated;
     return invoice.totals.totalCents;
   };
@@ -75,11 +75,12 @@ export function BillingTab({ job, profile }: JobTabProps) {
         balanceCents: balanceOf(previewInvoice),
       })
     : null;
-  const acceptedQuote = quotes.find((q) => q.status === 'accepted') ?? null;
   const jobPlanes = state.planes.filter((plane) => plane.jobId === job.id);
+  const invoiceQuote = currentInvoiceQuote(quotes, jobPlanes) ?? quotes.find((q) => q.status === 'accepted') ?? quotes[0] ?? null;
   const revisionByInvoice = new Map(invoices.map((invoice) => [invoice.id, invoiceGeometryState(invoice, jobPlanes)]));
-  const staleInvoices = invoices.filter((invoice) => revisionByInvoice.get(invoice.id)?.state === 'STALE');
-  const unrecordedInvoices = invoices.filter((invoice) => revisionByInvoice.get(invoice.id)?.state === 'UNRECORDED');
+  const liveInvoices = invoices.filter((invoice) => invoice.status !== 'superseded' && invoice.status !== 'voided');
+  const staleInvoices = liveInvoices.filter((invoice) => revisionByInvoice.get(invoice.id)?.state === 'STALE');
+  const unrecordedInvoices = liveInvoices.filter((invoice) => revisionByInvoice.get(invoice.id)?.state === 'UNRECORDED');
 
   const saveInvoicePdf = (invoiceId: string) => {
     const invoice = invoices.find((candidate) => candidate.id === invoiceId);
@@ -154,14 +155,14 @@ export function BillingTab({ job, profile }: JobTabProps) {
       )}
       {staleInvoices.length > 0 && (
         <Notice tone="warn" icon={<IconAlert />}>
-          {staleInvoices.map((invoice) => invoice.number).join(', ')} bills a roof revision that has changed. Draft a
-          new invoice from a current quote before issuing it.
+          {staleInvoices.map((invoice) => invoice.number).join(', ')} bills a roof revision that has changed. Supersede
+          the stale draft to draft a replacement from the current quote.
         </Notice>
       )}
       {unrecordedInvoices.length > 0 && (
         <Notice tone="warn" icon={<IconAlert />}>
           {unrecordedInvoices.map((invoice) => invoice.number).join(', ')} does not record the roof revision it bills.
-          Draft a new invoice from a current quote before issuing it.
+          Supersede the draft to draft a replacement from the current quote.
         </Notice>
       )}
 
@@ -188,7 +189,7 @@ export function BillingTab({ job, profile }: JobTabProps) {
             type="button"
             className="btn btn-primary btn-sm"
             onClick={() => {
-              const result = actions.createInvoice(job.id, acceptedQuote?.id ?? quotes[0]?.id ?? null);
+              const result = actions.createInvoice(job.id, invoiceQuote?.id ?? null);
               if (!result.ok) setFeedback(result.message ?? 'The invoice was not drafted.');
             }}
             disabled={quotes.length === 0}
@@ -232,12 +233,28 @@ export function BillingTab({ job, profile }: JobTabProps) {
                         <span className="cell-strong">{invoice.number}</span>
                         {invoice.quoteId && <span className="cell-sub">from quote</span>}
                       </td>
-                      <td className="small">{invoice.issuedAt ? new Date(invoice.issuedAt).toLocaleDateString('en-AU') : 'Draft'}</td>
+                      <td className="small">
+                        {invoice.issuedAt
+                          ? new Date(invoice.issuedAt).toLocaleDateString('en-AU')
+                          : invoice.status === 'superseded'
+                            ? 'Superseded draft'
+                            : 'Draft'}
+                      </td>
                       <td className="num">{formatCents(invoice.totals.totalCents)}</td>
                       <td className="num">{formatCents(allocated)}</td>
-                      <td className="num">{formatCents(invoice.totals.totalCents - allocated)}</td>
+                      <td className="num">{formatCents(balanceOf(invoice))}</td>
                       <td>
-                        <Badge tone={invoice.status === 'issued' ? 'warn' : invoice.status === 'voided' ? 'danger' : 'neutral'}>
+                        <Badge
+                          tone={
+                            invoice.status === 'issued'
+                              ? 'warn'
+                              : invoice.status === 'voided'
+                                ? 'danger'
+                                : invoice.status === 'superseded'
+                                  ? 'neutral'
+                                  : 'neutral'
+                          }
+                        >
                           {invoice.status}
                         </Badge>
                         {revision && revision.state !== 'CURRENT' && (
@@ -261,6 +278,19 @@ export function BillingTab({ job, profile }: JobTabProps) {
                             }}
                           >
                             Issue
+                          </button>
+                        )}
+                        {invoice.status === 'draft' && releaseBlocker && (
+                          <button
+                            type="button"
+                            className="btn btn-secondary btn-sm"
+                            title="Draft a replacement from the current quote and keep this draft on record"
+                            onClick={() => {
+                              const result = actions.supersedeInvoice(invoice.id, invoiceQuote?.id ?? null);
+                              setFeedback(result.ok ? '' : (result.message ?? 'The invoice was not superseded.'));
+                            }}
+                          >
+                            Supersede
                           </button>
                         )}
                         {invoice.status !== 'draft' && (

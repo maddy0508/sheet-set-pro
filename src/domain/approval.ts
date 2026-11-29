@@ -117,6 +117,39 @@ export function quoteReleaseBlocker(
 }
 
 /**
+ * A stale draft is replaced, not edited. Superseding is only available for a draft that
+ * no longer bills the roof on screen; a current draft should be issued instead.
+ */
+export function invoiceSupersedeBlocker(
+  invoice: { status: string; number: string; geometryFingerprint: string | null },
+  planes: readonly PlaneGeometry[],
+): string | null {
+  if (invoice.status !== 'draft') {
+    return `${invoice.number} is not a draft invoice, so it cannot be superseded.`;
+  }
+  const blocker = invoiceReleaseBlocker(invoice, planes);
+  if (!blocker) {
+    return `${invoice.number} already bills the current roof revision. Issue it instead of superseding it.`;
+  }
+  return null;
+}
+
+/**
+ * The quote that can back a fresh invoice: accepted first, then issued, and only while its
+ * priced revision still matches the roof. A stale quote is never silently preferred.
+ */
+export function currentInvoiceQuote<T extends { status: string; geometryFingerprint: string | null }>(
+  quotes: readonly T[],
+  planes: readonly PlaneGeometry[],
+): T | null {
+  const current = quotes.filter(
+    (quote) =>
+      (quote.status === 'accepted' || quote.status === 'issued') && quoteGeometryState(quote, planes).state === 'CURRENT',
+  );
+  return current.find((quote) => quote.status === 'accepted') ?? current.find((quote) => quote.status === 'issued') ?? null;
+}
+
+/**
  * Quotes still open to the customer (issued or accepted) whose priced revision is no
  * longer the roof on screen. They need re-pricing before they can be invoiced, so the
  * job attention list surfaces them when the operator approves a new revision.

@@ -113,6 +113,7 @@ const draftInvoice: Invoice = {
   voidReason: null,
   fingerprint: '',
   geometryFingerprint: '0123456789abcdef',
+  supersededByInvoiceId: null,
   snapshot: null,
   createdAt: '2026-11-25T02:15:00.000Z',
 };
@@ -234,7 +235,7 @@ describe('commercial documents', () => {
       catalogueVerified: false,
       balanceCents: 0,
     });
-    expect(doc.status).toEqual({ status: 'voided', voidReason: 'Wrong site address' });
+    expect(doc.status).toEqual({ status: 'voided', voidReason: 'Wrong site address', supersededByInvoiceId: null });
     expect(doc.notes.join(' ')).not.toContain('voided');
     expect(documentFingerprint(doc)).toBe(invoice.snapshot?.fingerprint);
     expect(verifyDocument(doc)).toBe(true);

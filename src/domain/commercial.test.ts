@@ -35,6 +35,7 @@ const invoice = (status: Invoice['status'], totalCents: number): Invoice => ({
   voidReason: null,
   fingerprint: '',
   geometryFingerprint: null,
+  supersededByInvoiceId: null,
   createdAt: '2026-11-26T00:00:00.000Z',
 });
 
@@ -78,6 +79,17 @@ describe('allocation', () => {
       amountCents: 1000,
     });
     expect(result.ok).toBe(false);
+  });
+
+  it('refuses a superseded invoice', () => {
+    const result = checkAllocation({
+      payment: payment(458_544),
+      invoice: invoice('superseded', 458_544),
+      allocations: [],
+      amountCents: 1000,
+    });
+    expect(result.ok).toBe(false);
+    expect(result).toMatchObject({ message: expect.stringContaining('superseded') });
   });
 
   it('accepts a partial payment against an issued invoice', () => {

@@ -1,9 +1,11 @@
 import { describe, expect, it } from 'vitest';
 import {
+  currentInvoiceQuote,
   evaluateApproval,
   geometryApprovalFingerprint,
   invoiceGeometryState,
   invoiceReleaseBlocker,
+  invoiceSupersedeBlocker,
   quoteGeometryState,
   quoteReleaseBlocker,
   releaseBlocker,
@@ -189,6 +191,42 @@ describe('invoice geometry stamp', () => {
   it('refuses to issue an invoice that never recorded a roof revision', () => {
     expect(invoiceGeometryState({ geometryFingerprint: null }, [plane()]).state).toBe('UNRECORDED');
     expect(invoiceReleaseBlocker({ geometryFingerprint: null }, [plane()])).toMatch(/does not record the roof revision/);
+  });
+});
+
+describe('superseding a stale draft invoice', () => {
+  const planes = [plane()];
+  const draft = (over: { geometryFingerprint: string | null; status?: string }) => ({
+    number: 'INV-0001',
+    status: 'draft',
+    ...over,
+  });
+
+  it('allows a draft that bills an older roof revision to be replaced', () => {
+    const invoice = draft({ geometryFingerprint: geometryApprovalFingerprint([plane({ widthMm: 6100 })]) });
+    expect(invoiceSupersedeBlocker(invoice, planes)).toBeNull();
+  });
+
+  it('refuses to supersede a draft that already bills the current revision', () => {
+    const invoice = draft({ geometryFingerprint: geometryApprovalFingerprint(planes) });
+    expect(invoiceSupersedeBlocker(invoice, planes)).toMatch(/Issue it instead/);
+  });
+
+  it('refuses to supersede an issued invoice', () => {
+    const invoice = draft({ status: 'issued', geometryFingerprint: geometryApprovalFingerprint([plane({ widthMm: 6100 })]) });
+    expect(invoiceSupersedeBlocker(invoice, planes)).toMatch(/not a draft invoice/);
+  });
+
+  it('prefers an accepted quote that still matches the roof', () => {
+    const accepted = { id: 'accepted', status: 'accepted', geometryFingerprint: geometryApprovalFingerprint(planes) };
+    const issued = { id: 'issued', status: 'issued', geometryFingerprint: geometryApprovalFingerprint(planes) };
+    expect(currentInvoiceQuote([issued, accepted], planes)?.id).toBe('accepted');
+  });
+
+  it('never chooses a quote priced from a stale revision', () => {
+    const stale = { id: 'stale', status: 'accepted', geometryFingerprint: geometryApprovalFingerprint([plane({ widthMm: 6100 })]) };
+    const current = { id: 'current', status: 'issued', geometryFingerprint: geometryApprovalFingerprint(planes) };
+    expect(currentInvoiceQuote([stale, current], planes)?.id).toBe('current');
   });
 });
 

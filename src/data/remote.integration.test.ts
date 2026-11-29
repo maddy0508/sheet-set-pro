@@ -84,6 +84,7 @@ const invoice: Invoice = {
   voidReason: null,
   fingerprint: 'fp-invoice-1',
   geometryFingerprint: quote.geometryFingerprint,
+  supersededByInvoiceId: null,
   snapshot: null,
   createdAt: stamp,
 };

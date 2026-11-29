@@ -200,7 +200,8 @@ export type Quote = {
   createdAt: string;
 };
 
-export type InvoiceStatus = 'draft' | 'issued' | 'voided';
+/** A stale draft is superseded, never edited or deleted, so the billing history stays complete. */
+export type InvoiceStatus = 'draft' | 'issued' | 'voided' | 'superseded';
 
 export type Invoice = {
   id: Id;
@@ -218,6 +219,8 @@ export type Invoice = {
   fingerprint: string;
   /** Roof revision this invoice bills, copied from the source quote when it is drafted. */
   geometryFingerprint: string | null;
+  /** Set when a stale draft is replaced by a fresh draft for the current roof revision. */
+  supersededByInvoiceId: Id | null;
   /** Captured at issue; null on a draft or on a document issued before snapshots existed. */
   snapshot: DocumentSnapshot | null;
   createdAt: string;
