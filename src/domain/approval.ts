@@ -45,6 +45,36 @@ export function releaseBlocker(record: ApprovalRecord, planes: readonly PlaneGeo
   return approval.state === 'CURRENT' ? null : approval.reason;
 }
 
+export type QuoteGeometryState =
+  | { state: 'CURRENT'; reason: string }
+  | { state: 'STALE'; reason: string }
+  | { state: 'UNRECORDED'; reason: string };
+
+/**
+ * A quote was priced from one roof revision. Comparing its stamped fingerprint with
+ * the geometry on screen tells the operator when the priced revision is no longer
+ * the one that would be manufactured.
+ */
+export function quoteGeometryState(
+  quote: { geometryFingerprint: string | null },
+  planes: readonly PlaneGeometry[],
+): QuoteGeometryState {
+  if (!quote.geometryFingerprint) {
+    return {
+      state: 'UNRECORDED',
+      reason: 'This quote was issued before roof revisions were stamped, so its geometry cannot be checked.',
+    };
+  }
+  if (quote.geometryFingerprint !== geometryApprovalFingerprint(planes)) {
+    return {
+      state: 'STALE',
+      reason:
+        'The roof geometry has changed since this quote was priced. Issue a new quote from the current revision before accepting it.',
+    };
+  }
+  return { state: 'CURRENT', reason: 'This quote was priced from the current roof revision.' };
+}
+
 export function evaluateApproval(record: ApprovalRecord, planes: readonly PlaneGeometry[]): ApprovalState {
   const current = geometryApprovalFingerprint(planes);
 

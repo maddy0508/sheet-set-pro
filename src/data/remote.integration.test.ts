@@ -64,6 +64,7 @@ const quote: Quote = {
   issuedAt: stamp,
   validUntil: '2026-12-26',
   fingerprint: 'fp-quote-1',
+  geometryFingerprint: '0123456789abcdef',
   snapshot: null,
   createdAt: stamp,
 };
@@ -206,6 +207,7 @@ run('persistence over the real API', () => {
     expect(reloaded.invoices).toHaveLength(1);
     expect(reloaded.quotes[0].totals).toEqual(quote.totals);
     expect(reloaded.quotes[0].lines).toEqual(quote.lines);
+    expect(reloaded.quotes[0].geometryFingerprint).toBe(quote.geometryFingerprint);
     expect(reloaded.invoices[0].totals).toEqual(invoice.totals);
     expect(reloaded.measurements[0].valueMm).toBe(3600);
     expect(reloaded.measurements[0].grade).toBe('ORDER_GRADE');

@@ -93,6 +93,7 @@ const draftQuote: Quote = {
   issuedAt: '2026-11-20T02:15:00.000Z',
   validUntil: '2026-12-20',
   fingerprint: '',
+  geometryFingerprint: '0123456789abcdef',
   snapshot: null,
   createdAt: '2026-11-20T02:15:00.000Z',
 };

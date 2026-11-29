@@ -7,14 +7,17 @@ import { Badge, Card, Field, Modal, Notice, Stat, UnitInput } from '@/ui';
 import { IconAlert, IconCheck, IconDoc } from '@/ui/icons';
 import { quoteDocument } from '@/lib/document';
 import { downloadPdf } from '@/lib/pdf';
+import { quoteGeometryState } from '@/domain/approval';
 import type { JobTabProps } from './types';
 
-export function CommercialTab({ job, computation, profile }: JobTabProps) {
+export function CommercialTab({ job, planes, computation, profile }: JobTabProps) {
   const { state, actions } = useStore();
   const company = state.company;
   const estimates = state.estimates.filter((e) => e.jobId === job.id);
   const quotes = state.quotes.filter((q) => q.jobId === job.id);
   const customer = state.customers.find((c) => c.id === job.customerId);
+  const quoteStates = new Map(quotes.map((quote) => [quote.id, quoteGeometryState(quote, planes)]));
+  const staleQuotes = quotes.filter((quote) => quoteStates.get(quote.id)?.state === 'STALE');
 
   const [marginBp, setMarginBp] = useState(String(company.defaultMarginBp));
   const [showPreview, setShowPreview] = useState(false);
@@ -236,6 +239,19 @@ export function CommercialTab({ job, computation, profile }: JobTabProps) {
         </Notice>
       )}
 
+      {staleQuotes.length > 0 && (
+        <Notice tone="warn" icon={<IconAlert />}>
+          <strong>
+            {staleQuotes.length === 1
+              ? `Quote ${staleQuotes[0].number} was`
+              : `${staleQuotes.length} quotes were`}{' '}
+            priced from a different roof revision.
+          </strong>{' '}
+          The roof has changed since then, so issue a new quote from the current revision before accepting or
+          invoicing the old one.
+        </Notice>
+      )}
+
       <Card title="Quotes" subtitle="Customer-facing offers" tight>
         {quotes.length === 0 ? (
           <div className="empty">
@@ -248,6 +264,7 @@ export function CommercialTab({ job, computation, profile }: JobTabProps) {
               <thead>
                 <tr>
                   <th>Quote</th>
+                  <th>Roof</th>
                   <th>Issued</th>
                   <th>Valid until</th>
                   <th className="num">Total</th>
@@ -261,6 +278,21 @@ export function CommercialTab({ job, computation, profile }: JobTabProps) {
                     <td>
                       <span className="cell-strong">{quote.number}</span>
                       <span className="cell-sub mono">{quote.fingerprint.slice(0, 10)}</span>
+                    </td>
+                    <td>
+                      {quoteStates.get(quote.id)?.state === 'STALE' ? (
+                        <span title={quoteStates.get(quote.id)?.reason}>
+                          <Badge tone="warn">Changed</Badge>
+                        </span>
+                      ) : quoteStates.get(quote.id)?.state === 'UNRECORDED' ? (
+                        <span className="small faint" title={quoteStates.get(quote.id)?.reason}>
+                          Unrecorded
+                        </span>
+                      ) : (
+                        <span title={quoteStates.get(quote.id)?.reason}>
+                          <Badge tone="ok">Current</Badge>
+                        </span>
+                      )}
                     </td>
                     <td className="small">
                       {quote.issuedAt ? new Date(quote.issuedAt).toLocaleDateString('en-AU') : '—'}

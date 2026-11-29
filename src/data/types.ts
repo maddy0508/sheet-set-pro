@@ -193,6 +193,8 @@ export type Quote = {
   issuedAt: string | null;
   validUntil: string | null;
   fingerprint: string;
+  /** Roof revision the quote was priced from; null on quotes issued before revision stamping. */
+  geometryFingerprint: string | null;
   /** Captured at issue; null on a draft or on a document issued before snapshots existed. */
   snapshot: DocumentSnapshot | null;
   createdAt: string;

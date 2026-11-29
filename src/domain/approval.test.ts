@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { evaluateApproval, geometryApprovalFingerprint, releaseBlocker } from './approval';
+import { evaluateApproval, geometryApprovalFingerprint, quoteGeometryState, releaseBlocker } from './approval';
 import { EMPTY_CATALOGUE, orderGradeBlockers } from './validation';
 import type { PlaneGeometry } from './types';
 import type { Job } from '@/data/types';
@@ -114,6 +114,26 @@ describe('commercial release gate', () => {
   it('releases the quote for the exact geometry the operator approved', () => {
     const planes = [plane()];
     expect(releaseBlocker(approved(planes), planes)).toBeNull();
+  });
+});
+
+describe('quote geometry stamp', () => {
+  it('is current while the roof still matches the revision the quote was priced from', () => {
+    const planes = [plane()];
+    const quote = { geometryFingerprint: geometryApprovalFingerprint(planes) };
+    expect(quoteGeometryState(quote, planes).state).toBe('CURRENT');
+  });
+
+  it('goes stale when a plane is edited after the quote was priced', () => {
+    const pricedFrom = [plane()];
+    const quote = { geometryFingerprint: geometryApprovalFingerprint(pricedFrom) };
+    const result = quoteGeometryState(quote, [plane({ widthMm: 6100 })]);
+    expect(result.state).toBe('STALE');
+    if (result.state === 'STALE') expect(result.reason).toMatch(/roof geometry has changed/);
+  });
+
+  it('reports a quote without a stamp as unrecorded rather than assuming it matches', () => {
+    expect(quoteGeometryState({ geometryFingerprint: null }, [plane()]).state).toBe('UNRECORDED');
   });
 });
 

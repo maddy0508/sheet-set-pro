@@ -540,11 +540,10 @@ export function AppStoreProvider({ children }: { children: ReactNode }) {
         const job = current.jobs.find((j) => j.id === jobId);
         if (!job) return { ok: false, message: 'Job not found.' };
         // A quote is a commercial release of the geometry it was priced from.
-        const approvalBlocker = releaseBlocker(
-          job,
-          current.planes.filter((plane) => plane.jobId === jobId),
-        );
+        const planes = current.planes.filter((plane) => plane.jobId === jobId);
+        const approvalBlocker = releaseBlocker(job, planes);
         if (approvalBlocker) return { ok: false, message: approvalBlocker };
+        const geometryFingerprint = geometryApprovalFingerprint(planes);
         const gst = decideGst(current.company);
         if (!gst.ok) return { ok: false, message: gst.message };
         const gstApplied = gst.applied;
@@ -574,6 +573,7 @@ export function AppStoreProvider({ children }: { children: ReactNode }) {
             issuedAt: nowIso(),
             validUntil,
             fingerprint: '',
+            geometryFingerprint,
             snapshot: null,
             createdAt: nowIso(),
           };
