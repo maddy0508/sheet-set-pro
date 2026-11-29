@@ -28,6 +28,7 @@ set request.jwt.claims = '{"role":"anon"}';
 select tests.expect_error('anon cannot read customers', 'select * from public.customers', 'permission denied');
 select tests.expect_error('anon cannot read jobs', 'select * from public.jobs', 'permission denied');
 select tests.expect_error('anon cannot read invoices', 'select * from public.invoices', 'permission denied');
+select tests.expect_error('anon cannot read roof geometry', 'select * from public.roof_geometry_revisions', 'permission denied');
 select tests.expect_error(
   'anon cannot insert a customer',
   $q$insert into public.customers (business_id, name) values ('00000000-0000-4000-8000-000000000001', 'Anon')$q$,
@@ -107,6 +108,86 @@ select tests.expect_error(
   'a member cannot move a job into another business',
   $q$update public.jobs set business_id = '00000000-0000-4000-8000-000000000002' where id = 'bbbbbbbb-0000-4000-8000-000000000001'$q$,
   'row-level security'
+);
+
+-- Roof geometry revisions ---------------------------------------------------
+select tests.expect_error(
+  'an accepted revision must record when it was accepted',
+  $q$insert into public.roof_geometry_revisions (business_id, job_id, revision, state, outline, planes, provenance, fingerprint)
+     values ('00000000-0000-4000-8000-000000000001', 'bbbbbbbb-0000-4000-8000-000000000001', 1, 'ACCEPTED',
+             '[]'::jsonb, '[]'::jsonb, '{}'::jsonb, 'fp-geo-1')$q$,
+  'row-level security'
+);
+
+insert into public.roof_geometry_revisions (id, business_id, job_id, revision, state, outline, planes, provenance, fingerprint)
+values ('cccccccc-0000-4000-8000-000000000001', '00000000-0000-4000-8000-000000000001',
+        'bbbbbbbb-0000-4000-8000-000000000001', 1, 'DRAFT',
+        '[{"xMm":0,"yMm":0},{"xMm":6000,"yMm":0},{"xMm":6000,"yMm":4000},{"xMm":0,"yMm":4000}]'::jsonb,
+        '[{"id":"P1","boundary":[{"xMm":0,"yMm":0},{"xMm":6000,"yMm":0},{"xMm":6000,"yMm":4000},{"xMm":0,"yMm":4000}],"pitchMicrodeg":22500000,"fall":"south"}]'::jsonb,
+        '{"kind":"manual","georeferencing":"none"}'::jsonb,
+        'fp-geo-1');
+
+select tests.expect_count(
+  'a draft geometry revision can be saved',
+  $q$select 1 from public.roof_geometry_revisions where id = 'cccccccc-0000-4000-8000-000000000001' and state = 'DRAFT'$q$,
+  1
+);
+select tests.expect_error(
+  'two revisions of the same job cannot share a number',
+  $q$insert into public.roof_geometry_revisions (business_id, job_id, revision, outline, planes, provenance, fingerprint)
+     values ('00000000-0000-4000-8000-000000000001', 'bbbbbbbb-0000-4000-8000-000000000001', 1,
+             '[]'::jsonb, '[]'::jsonb, '{}'::jsonb, 'fp-geo-duplicate')$q$,
+  'duplicate key'
+);
+
+update public.roof_geometry_revisions
+   set state = 'ACCEPTED', accepted_at = now()
+ where id = 'cccccccc-0000-4000-8000-000000000001';
+select tests.expect_count(
+  'a draft can be accepted',
+  $q$select 1 from public.roof_geometry_revisions where state = 'ACCEPTED'$q$,
+  1
+);
+
+select tests.expect_error(
+  'the geometry of an accepted revision cannot be edited',
+  $q$update public.roof_geometry_revisions set outline = '[]'::jsonb where id = 'cccccccc-0000-4000-8000-000000000001'$q$,
+  'cannot be edited'
+);
+select tests.expect_error(
+  'an accepted revision cannot be sent back to draft',
+  $q$update public.roof_geometry_revisions set state = 'DRAFT' where id = 'cccccccc-0000-4000-8000-000000000001'$q$,
+  'only be superseded'
+);
+-- The delete policy only matches drafts, so this removes nothing; the row is the record.
+delete from public.roof_geometry_revisions where id = 'cccccccc-0000-4000-8000-000000000001';
+select tests.expect_count(
+  'an accepted revision cannot be deleted',
+  $q$select 1 from public.roof_geometry_revisions where id = 'cccccccc-0000-4000-8000-000000000001'$q$,
+  1
+);
+
+update public.roof_geometry_revisions set state = 'SUPERSEDED', superseded_by_id = 'cccccccc-0000-4000-8000-000000000002'
+ where id = 'cccccccc-0000-4000-8000-000000000001';
+select tests.expect_count(
+  'an accepted revision can be superseded',
+  $q$select 1 from public.roof_geometry_revisions where state = 'SUPERSEDED'$q$,
+  1
+);
+select tests.expect_error(
+  'a superseded revision is history and cannot be changed again',
+  $q$update public.roof_geometry_revisions set superseded_by_id = null where id = 'cccccccc-0000-4000-8000-000000000001'$q$,
+  'history'
+);
+
+insert into public.roof_geometry_revisions (id, business_id, job_id, revision, state, outline, planes, provenance, fingerprint)
+values ('cccccccc-0000-4000-8000-000000000002', '00000000-0000-4000-8000-000000000001',
+        'bbbbbbbb-0000-4000-8000-000000000001', 2, 'DRAFT',
+        '[]'::jsonb, '[]'::jsonb, '{"kind":"manual","georeferencing":"none"}'::jsonb, 'fp-geo-2');
+delete from public.roof_geometry_revisions where id = 'cccccccc-0000-4000-8000-000000000002';
+select tests.expect_zero(
+  'a draft revision can be deleted',
+  $q$select 1 from public.roof_geometry_revisions where id = 'cccccccc-0000-4000-8000-000000000002'$q$
 );
 
 -- Immutability: quotes ------------------------------------------------------
@@ -286,6 +367,10 @@ select tests.expect_zero('another business sees none of the first business custo
 select tests.expect_zero('another business sees none of the first business jobs', 'select * from public.jobs');
 select tests.expect_zero('another business sees none of the first business invoices', 'select * from public.invoices');
 select tests.expect_zero('another business sees none of the first business payments', 'select * from public.payments');
+select tests.expect_zero(
+  'another business sees none of the first business geometry revisions',
+  'select * from public.roof_geometry_revisions'
+);
 
 insert into public.customers (business_id, name, source_type)
 values ('00000000-0000-4000-8000-000000000002', 'Bob Example', 'TEST');

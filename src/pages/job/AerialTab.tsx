@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
+import { useNavigate } from 'react-router-dom';
 import { useStore } from '@/data/store';
 import {
   AiContractError,
@@ -36,6 +37,7 @@ type LoadedImage = { file: File; url: string; width: number; height: number };
  */
 export function AerialTab({ job }: { job: Job }) {
   const { actions } = useStore();
+  const navigate = useNavigate();
   const serviceUrl = configuredAiServiceUrl();
   const [health, setHealth] = useState<AiHealth | null>(null);
   const [healthError, setHealthError] = useState<string | null>(null);
@@ -402,15 +404,35 @@ export function AerialTab({ job }: { job: Job }) {
               Plan area only. Pitch is applied per plane in the Roof tab, so a hip and a gable on the same roof are
               never averaged together.
             </div>
-            <button
-              type="button"
-              className="btn btn-secondary"
-              style={{ marginTop: 12 }}
-              onClick={recordEvidence}
-              disabled={measurements.length === 0}
-            >
-              Record as aerial evidence
-            </button>
+            <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', marginTop: 12 }}>
+              <button type="button" className="btn btn-secondary" onClick={recordEvidence} disabled={measurements.length === 0}>
+                Record as aerial evidence
+              </button>
+              <button
+                type="button"
+                className="btn btn-primary"
+                disabled={!result || !calibration || selected.length === 0}
+                title={
+                  calibration
+                    ? 'Carry the proposed outline into the roof outline editor, where pitch and planes are decided'
+                    : 'Declare the resolution and confirm north-up before using the proposal'
+                }
+                onClick={() => {
+                  const first = selected.find((candidate) => candidate.outline !== null);
+                  if (!result || !calibration || !first) return;
+                  actions.stageAerialOutline({
+                    jobId: job.id,
+                    analysis: result,
+                    candidateId: first.id,
+                    transform: calibration,
+                    imageRef: image?.file.name ?? null,
+                  });
+                  navigate(`/jobs/${job.id}?tab=outline`);
+                }}
+              >
+                Take the outline to the roof editor
+              </button>
+            </div>
             {recorded && (
               <div className="small" style={{ marginTop: 8 }} data-testid="aerial-recorded">
                 Recorded as unverified aerial evidence. It will not raise the measurement grade: only an on-site

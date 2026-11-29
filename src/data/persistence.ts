@@ -1,3 +1,4 @@
+import type { GeometryRevision } from '@/domain/geometryRevision';
 import { isFall } from '@/domain/roof3d';
 import type {
   ActivityEvent,
@@ -47,6 +48,7 @@ export type Entities = {
   allocations: Allocation;
   snapshots: CalcSnapshot;
   supplierExports: SupplierExport;
+  geometryRevisions: GeometryRevision;
   activity: ActivityEvent;
 };
 
@@ -473,6 +475,7 @@ export const TABLE_PLANS: { [K in CollectionKey]: TablePlan<K> } = {
       blocking_issues: entity.blockingIssues,
       executed_in: entity.executedIn,
       is_authoritative: entity.isAuthoritative,
+      geometry_revision_id: entity.geometryRevisionId ?? null,
       created_at: entity.createdAt,
     }),
     fromRow: (row) => ({
@@ -488,6 +491,49 @@ export const TABLE_PLANS: { [K in CollectionKey]: TablePlan<K> } = {
       blockingIssues: num(row.blocking_issues),
       executedIn: text(row.executed_in) === 'server' ? 'server' : 'client',
       isAuthoritative: bool(row.is_authoritative),
+      geometryRevisionId: textOrNull(row.geometry_revision_id),
+    }),
+  },
+
+  geometryRevisions: {
+    table: 'roof_geometry_revisions',
+    orderBy: { column: 'revision', ascending: true },
+    toRow: (entity, businessId) => ({
+      id: entity.id,
+      business_id: businessId,
+      job_id: entity.jobId,
+      revision: entity.revision,
+      state: entity.state,
+      outline: entity.outline,
+      planes: entity.planes,
+      features: entity.features,
+      metrics: entity.metrics,
+      readiness: entity.readiness,
+      provenance: entity.provenance,
+      ai_proposal: entity.aiProposal,
+      operator_edits: entity.operatorEdits,
+      fingerprint: entity.fingerprint,
+      created_at: entity.createdAt,
+      accepted_at: entity.acceptedAt,
+      superseded_by_id: entity.supersededById,
+    }),
+    fromRow: (row) => ({
+      id: text(row.id),
+      jobId: text(row.job_id),
+      revision: num(row.revision),
+      state: text(row.state) as GeometryRevision['state'],
+      outline: (row.outline as GeometryRevision['outline']) ?? [],
+      planes: (row.planes as GeometryRevision['planes']) ?? [],
+      features: (row.features as GeometryRevision['features']) ?? [],
+      metrics: row.metrics as GeometryRevision['metrics'],
+      readiness: row.readiness as GeometryRevision['readiness'],
+      provenance: row.provenance as GeometryRevision['provenance'],
+      aiProposal: (row.ai_proposal as GeometryRevision['aiProposal']) ?? null,
+      operatorEdits: num(row.operator_edits),
+      fingerprint: text(row.fingerprint),
+      createdAt: text(row.created_at),
+      acceptedAt: textOrNull(row.accepted_at),
+      supersededById: textOrNull(row.superseded_by_id),
     }),
   },
 
@@ -569,6 +615,7 @@ export const COLLECTION_ORDER: CollectionKey[] = [
   'payments',
   'allocations',
   'snapshots',
+  'geometryRevisions',
   'activity',
 ];
 

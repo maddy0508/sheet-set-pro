@@ -1,3 +1,4 @@
+import type { GeometryRevision } from '@/domain/geometryRevision';
 import type { SupplierOrder } from '@/domain/supplier';
 
 import type { EvidenceKind, FlashingKind, MeasurementGrade, PlaneGeometry, SourceType } from '@/domain/types';
@@ -258,6 +259,8 @@ export type CalcSnapshot = {
   blockingIssues: number;
   executedIn: 'client' | 'server';
   isAuthoritative: boolean;
+  /** The accepted geometry this calculation was made from, when the job has one. */
+  geometryRevisionId?: string | null;
 };
 
 export type ActivityEvent = {
@@ -311,5 +314,6 @@ export type AppState = {
   allocations: Allocation[];
   snapshots: CalcSnapshot[];
   supplierExports: SupplierExport[];
+  geometryRevisions: GeometryRevision[];
   activity: ActivityEvent[];
 };
