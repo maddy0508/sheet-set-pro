@@ -4,9 +4,9 @@
   "conversation_id": "651b8a73-0770-4a02-bf20-9e22faee7dce",
   "last_outcome": "progress",
   "last_run_id": "a959d180-2cae-40bf-85d9-78b43297b94c",
-  "lease_expires_at": "2026-11-29T13:52:13Z",
-  "lease_run_id": "a959d180-2cae-40bf-85d9-78b43297b94c",
-  "next_task": "When the operator approves a new roof revision, surface any open quotes and orders that are now stale in the job attention list, with a one-click path to re-price.",
+  "lease_expires_at": "",
+  "lease_run_id": "",
+  "next_task": "Add a \u201cRe-price from current revision\u201d action that clones a stale quote\u2019s line structure into a new estimate at the current geometry, leaving the old quote intact for audit.",
   "repo_path": "/workspace/project/sheet-set-pro",
   "runs": [
     {
@@ -63,9 +63,20 @@
       "pushed_commits": 3,
       "run_id": "9638409f-6781-46f4-99fc-148e3ec5f8bb",
       "summary": "Gated quote acceptance on the quote's geometry fingerprint, surfaced the refusal in the commercial tab, and added tests; tests, typecheck and build pass."
+    },
+    {
+      "at": "2026-11-29T13:09:06Z",
+      "conversation_id": "651b8a73-0770-4a02-bf20-9e22faee7dce",
+      "head": "c05a3121e555b3071368f234ac7722b33e3f45d1",
+      "new_commits": 3,
+      "outcome": "progress",
+      "pr": "https://github.com/maddy0508/sheet-set-pro/pull/19",
+      "pushed_commits": 3,
+      "run_id": "a959d180-2cae-40bf-85d9-78b43297b94c",
+      "summary": "Added stale-open-quote detection and a Dashboard attention entry with a one-click Re-price path; tests, typecheck and build pass."
     }
   ],
   "sandbox_id": "18YrsXHfQ6K3eR9j8dqDG5",
   "schema": 1,
-  "updated_at": "2026-11-29T13:07:16Z"
+  "updated_at": "2026-11-29T13:09:06Z"
 }
