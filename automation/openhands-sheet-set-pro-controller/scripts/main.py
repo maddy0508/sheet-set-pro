@@ -59,8 +59,9 @@ DEFAULT_DEVELOPMENT_BRANCH = "openhands/autonomous-dev"
 
 MAX_DISPATCH_ATTEMPTS = 3
 DISPATCH_RETRY_DELAY_SECONDS = 5
-# The service accepts a dispatch and then skips it when the previous run's slot has not closed
-# yet. A skipped successor is not a dispatched one: retry until a run really starts.
+# The service accepts a dispatch and then skips it — most often because the org's daily sandbox
+# quota is exhausted, sometimes because the previous run's slot has not closed yet. A skipped
+# successor is not a dispatched one: retry, then report it rather than ending the chain silently.
 SKIPPED_RUN_STATUSES = frozenset({"SKIPPED", "FAILED", "CANCELLED"})
 HTTP_TIMEOUT_SECONDS = 45.0
 
