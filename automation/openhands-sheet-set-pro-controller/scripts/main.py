@@ -594,6 +594,8 @@ def final_agent_text(events: Sequence[Any]) -> str:
 # --------------------------------------------------------------------------- #
 
 STATE_FILE = "controller-state.json"
+STATE_REPO_DIR = "/tmp/ssp-state-repo"
+DEV_REPO_DIR = "/workspace/project/sheet-set-pro"
 
 SEED_TASK = (
     "Read the repository documentation and current implementation, then complete the "
@@ -795,22 +797,64 @@ class Sandbox:
         return self.check(command, timeout=timeout)
 
 
-def prepare_state_repository(sandbox: Sandbox, settings: "Settings") -> str:
-    """Clone the repository once per run, with the agent server's git credentials.
+def github_token(workspace: Any) -> str | None:
+    """The provider token the sandbox's agent server holds, if any.
 
-    The state branch has to be pushed, and only a clone made through
-    ``clone_repos`` carries the provider token in its remote URL.
+    ``clone_repos`` uses the same private accessor internally; the controller
+    needs the value itself because it clones inside the sandbox rather than in
+    its own process.
     """
-    clone = sandbox.workspace.clone_repos(
-        [{"url": settings.repository, "ref": settings.branch}]
+    getter = getattr(workspace, "_get_secret_value", None)
+    if not callable(getter):
+        return None
+    try:
+        token = getter("github_token")
+    except Exception as exc:  # noqa: BLE001 - no token is a valid state
+        LOG.warning("Could not read the git token: %s", type(exc).__name__)
+        return None
+    return str(token) if token else None
+
+
+def authenticated_url(settings: "Settings", token: str | None) -> str:
+    """A clone URL that can push. The token is never logged."""
+    base = settings.repository
+    if not token or not base.startswith("https://"):
+        return base
+    prefix = "https://"
+    return f"{prefix}x-access-token:{token}@{base[len(prefix):]}"
+
+
+def clone_repository(
+    sandbox: Sandbox,
+    settings: "Settings",
+    token: str | None,
+    path: str,
+    *,
+    branch: str | None = None,
+) -> str:
+    """Clone inside the sandbox. ``clone_repos`` clones in the caller's process."""
+    checkout = branch or settings.branch
+    script = (
+        f"rm -rf {shlex.quote(path)} && "
+        f"git clone --quiet --branch {shlex.quote(checkout)} "
+        f"{shlex.quote(authenticated_url(settings, token))} {shlex.quote(path)}"
     )
-    failed = list(getattr(clone, "failed_repos", []) or [])
-    if failed:
-        raise ControllerError(f"Cloning failed for: {', '.join(map(str, failed))}")
-    mappings = getattr(clone, "repo_mappings", {}) or {}
-    if not mappings:
-        raise ControllerError("Repository clone returned no mappings")
-    return str(next(iter(mappings.values())).local_path)
+    result = sandbox.run(script, timeout=600)
+    if result.exit_code != 0:
+        detail = (result.stderr or result.stdout).strip().splitlines()
+        raise ControllerError(
+            f"Cloning {repository_slug(settings.repository)} into {path} failed: "
+            f"{redact(detail[-1], [token] if token else []) if detail else 'no output'}"
+        )
+    LOG.info("Cloned %s into %s.", repository_slug(settings.repository), path)
+    return path
+
+
+def prepare_state_repository(
+    sandbox: Sandbox, settings: "Settings", token: str | None
+) -> str:
+    """A clone used only to read and publish the durable state branch."""
+    return clone_repository(sandbox, settings, token, STATE_REPO_DIR)
 
 
 def read_state(sandbox: Sandbox, repository_path: str, settings: "Settings") -> ControllerState:
@@ -934,31 +978,32 @@ def workspace_sandbox_id(workspace: Any) -> str | None:
 
 
 def ensure_repository(
-    sandbox: Sandbox, settings: "Settings", state: ControllerState
+    sandbox: Sandbox,
+    settings: "Settings",
+    state: ControllerState,
+    token: str | None,
 ) -> str:
     """Return the repository path, cloning once when it is not there yet."""
-    path = state.repo_path
-    if path and sandbox.run(f"test -d {shlex.quote(path)}/.git", timeout=60).exit_code == 0:
+    path = state.repo_path or DEV_REPO_DIR
+    if sandbox.run(f"test -d {shlex.quote(path)}/.git", timeout=60).exit_code == 0:
         LOG.info("Reusing the existing working copy at %s.", path)
-        return path
+    else:
+        clone_repository(sandbox, settings, token, path)
 
-    LOG.info("Cloning %s into the development sandbox.", settings.repository)
-    clone = sandbox.workspace.clone_repos(
-        [{"url": settings.repository, "ref": settings.branch}]
+    branch = state.branch or DEFAULT_DEVELOPMENT_BRANCH
+    sandbox.run(
+        f"cd {shlex.quote(path)} && "
+        f"git checkout -q -B {shlex.quote(branch)} --track "
+        f"origin/{shlex.quote(branch)} 2>/dev/null || "
+        f"git checkout -q -B {shlex.quote(branch)}",
+        timeout=120,
     )
-    failed = list(getattr(clone, "failed_repos", []) or [])
-    if failed:
-        raise ControllerError(f"Cloning failed for: {', '.join(map(str, failed))}")
-    mappings = getattr(clone, "repo_mappings", {}) or {}
-    if not mappings:
-        raise ControllerError("Repository clone returned no mappings")
-    mapping = next(iter(mappings.values()))
-    repository_path = str(Path(mapping.local_path).resolve())
-    if sandbox.run(
-        f"test -d {shlex.quote(repository_path)}/.git", timeout=60
-    ).exit_code != 0:
-        raise ControllerError("The cloned repository path does not exist")
-    return repository_path
+    sandbox.run(
+        f"git -C {shlex.quote(path)} config user.name openhands && "
+        f"git -C {shlex.quote(path)} config user.email openhands@all-hands.dev",
+        timeout=60,
+    )
+    return path
 
 
 def repository_slug(repository: str) -> str:
@@ -1168,7 +1213,9 @@ def run_development_session(
         if sandbox_id:
             LOG.info("Development sandbox %s.", sandbox_id)
         dev_sandbox = Sandbox(workspace)
-        repository_path = ensure_repository(dev_sandbox, settings, state)
+        repository_path = ensure_repository(
+            dev_sandbox, settings, state, github_token(workspace)
+        )
         repository = verify_repository(dev_sandbox, repository_path, settings)
         LOG.info(
             "Repository %s on branch %s (%s), tree %s.",
@@ -1180,6 +1227,7 @@ def run_development_session(
 
         commits_before = _commit_set(dev_sandbox, repository_path, "--all")
 
+        token = github_token(workspace)
         llm = workspace.get_llm()
         agent = get_default_agent(llm=llm, cli_mode=True)
 
@@ -1205,6 +1253,12 @@ def run_development_session(
             )
             conversation_id = str(conversation.id)
             LOG.info("Created the persistent conversation %s.", conversation_id)
+
+        if token:
+            try:
+                conversation.update_secrets({"GITHUB_TOKEN": token})
+            except Exception as exc:  # noqa: BLE001 - the remote already has it
+                LOG.warning("Could not inject the git token: %s", type(exc).__name__)
 
         cost: float | None = None
         interrupted = False
@@ -1340,7 +1394,8 @@ def main(
         with hidden_env(("AUTOMATION_CALLBACK_URL",)):
             with open_run_workspace(settings, env) as run_workspace:
                 sandbox = Sandbox(run_workspace)
-                state_repo = prepare_state_repository(sandbox, settings)
+                token = github_token(run_workspace)
+                state_repo = prepare_state_repository(sandbox, settings, token)
                 state = read_state(sandbox, state_repo, settings)
 
                 if state.lease_is_live() and state.lease_run_id != settings.run_id:

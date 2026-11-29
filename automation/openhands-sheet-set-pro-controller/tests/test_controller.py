@@ -262,13 +262,30 @@ class StatePersistenceTests(unittest.TestCase):
         self.assertEqual(state.conversation_id, "conv-9")
         self.assertEqual(state.next_task, "carry on")
 
-    def test_the_state_repository_is_cloned_with_provider_credentials(self):
+    def test_the_state_repository_is_cloned_inside_the_sandbox_with_a_token(self):
         workspace = FakeSandboxWorkspace()
-        path = controller.prepare_state_repository(sandbox(workspace), settings())
-        self.assertEqual(path, "/workspace/project/sheet-set-pro")
-        self.assertEqual(len(workspace.clone_calls), 1)
+        path = controller.prepare_state_repository(sandbox(workspace), settings(), "tok-123")
+        self.assertEqual(path, controller.STATE_REPO_DIR)
+        clone = next(c for c in workspace.commands if "git clone" in c)
+        self.assertIn("x-access-token:tok-123@github.com/maddy0508/sheet-set-pro", clone)
+
+    def test_a_clone_failure_never_prints_the_token(self):
+        message = (
+            "fatal: could not read Username for "
+            "https://x-access-token:tok-123@github.com/maddy0508/sheet-set-pro.git"
+        )
+        workspace = FakeSandboxWorkspace(
+            [("git clone", FakeCommandResult(128, "", message))]
+        )
+        with self.assertRaises(controller.ControllerError) as caught:
+            controller.clone_repository(
+                sandbox(workspace), settings(), "tok-123", "/tmp/x"
+            )
+        self.assertNotIn("tok-123", str(caught.exception))
+
+    def test_without_a_token_the_plain_url_is_used(self):
         self.assertEqual(
-            workspace.clone_calls[0][0]["url"],
+            controller.authenticated_url(settings(), None),
             "https://github.com/maddy0508/sheet-set-pro",
         )
 
@@ -313,27 +330,32 @@ class RepositoryTests(unittest.TestCase):
     def test_an_existing_working_copy_is_reused_and_never_recloned(self):
         workspace = FakeSandboxWorkspace()
         state = controller.ControllerState(repo_path="/workspace/project/sheet-set-pro")
-        path = controller.ensure_repository(sandbox(workspace), settings(), state)
+        path = controller.ensure_repository(sandbox(workspace), settings(), state, None)
         self.assertEqual(path, "/workspace/project/sheet-set-pro")
-        self.assertEqual(workspace.clone_calls, [])
+        self.assertFalse(workspace.ran("git clone"), "an existing copy was re-cloned")
 
     def test_a_missing_working_copy_is_cloned_once(self):
         workspace = FakeSandboxWorkspace(
-            [
-                (
-                    "test -d /workspace/project/sheet-set-pro/.git",
-                    [FakeCommandResult(1), FakeCommandResult(0)],
-                )
-            ]
+            [("test -d", FakeCommandResult(1))]
         )
         state = controller.ControllerState(repo_path="/workspace/project/sheet-set-pro")
-        path = controller.ensure_repository(sandbox(workspace), settings(), state)
+        path = controller.ensure_repository(sandbox(workspace), settings(), state, None)
         self.assertEqual(path, "/workspace/project/sheet-set-pro")
-        self.assertEqual(len(workspace.clone_calls), 1)
-        self.assertEqual(
-            workspace.clone_calls[0][0]["url"],
-            "https://github.com/maddy0508/sheet-set-pro",
+        clones = [c for c in workspace.commands if "git clone" in c]
+        self.assertEqual(len(clones), 1)
+        self.assertIn("github.com/maddy0508/sheet-set-pro", clones[0])
+
+    def test_the_working_branch_is_prepared_after_cloning(self):
+        workspace = FakeSandboxWorkspace([("test -d", FakeCommandResult(1))])
+        state = controller.ControllerState(
+            repo_path="/workspace/project/sheet-set-pro",
+            branch="openhands/autonomous-dev",
         )
+        controller.ensure_repository(sandbox(workspace), settings(), state, None)
+        self.assertTrue(
+            any("checkout -q -B openhands/autonomous-dev" in c for c in workspace.commands)
+        )
+        self.assertTrue(any("config user.email" in c for c in workspace.commands))
 
     def test_the_working_copy_must_point_at_the_expected_repository(self):
         workspace = FakeSandboxWorkspace(
