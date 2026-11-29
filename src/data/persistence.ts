@@ -75,6 +75,14 @@ const totals = (value: unknown): DocumentTotals => {
   };
 };
 
+const ORDER_STATES: SupplierExport['state'][] = ['READY', 'DETAILS_INCOMPLETE', 'NOT_FOR_MANUFACTURE'];
+
+/** An export's state is one of three known values; anything else is not this application's. */
+function orderStateOf(value: unknown): SupplierExport['state'] {
+  const text = typeof value === 'string' ? value : '';
+  return (ORDER_STATES.find((candidate) => candidate === text) ?? 'NOT_FOR_MANUFACTURE') as SupplierExport['state'];
+}
+
 const createdDesc = { column: 'created_at', ascending: false };
 const ordinal = { column: 'ord', ascending: true };
 
@@ -502,7 +510,7 @@ export const TABLE_PLANS: { [K in CollectionKey]: TablePlan<K> } = {
       generated_at: entity.generatedAt,
       adapter: entity.adapter,
       format: entity.format,
-      status: entity.status,
+      state: entity.state,
       bom_fingerprint: entity.bomFingerprint,
       calc_input_fingerprint: entity.calcInputFingerprint,
       calc_output_fingerprint: entity.calcOutputFingerprint,
@@ -519,7 +527,7 @@ export const TABLE_PLANS: { [K in CollectionKey]: TablePlan<K> } = {
       generatedAt: text(row.generated_at),
       adapter: text(row.adapter),
       format: text(row.format) === 'pdf' ? 'pdf' : 'csv',
-      status: text(row.status) === 'READY' ? 'READY' : 'BLOCKED',
+      state: orderStateOf(row.state),
       bomFingerprint: text(row.bom_fingerprint),
       calcInputFingerprint: textOrNull(row.calc_input_fingerprint),
       calcOutputFingerprint: textOrNull(row.calc_output_fingerprint),
@@ -569,6 +577,7 @@ export const COLLECTION_ORDER: CollectionKey[] = [
   'payments',
   'allocations',
   'snapshots',
+  'supplierExports',
   'activity',
 ];
 
@@ -626,10 +635,6 @@ export function companyToRow(company: AppState['company']): Row {
     address: company.address,
     email: company.email,
     phone: company.phone,
-    supplier_name: company.supplierName,
-    supplier_email: company.supplierEmail,
-    supplier_account: company.supplierAccount,
-    supplier_notes: company.supplierNotes,
     labour_rate_cents_per_m2: company.labourRateCentsPerM2,
     labour_cost_cents_per_m2: company.labourCostCentsPerM2,
     default_margin_bp: company.defaultMarginBp,
@@ -648,10 +653,6 @@ export function companyFromRow(row: Row): AppState['company'] {
     address: textOrNull(row.address),
     email: textOrNull(row.email),
     phone: textOrNull(row.phone),
-    supplierName: textOrNull(row.supplier_name),
-    supplierEmail: textOrNull(row.supplier_email),
-    supplierAccount: textOrNull(row.supplier_account),
-    supplierNotes: textOrNull(row.supplier_notes),
     labourRateCentsPerM2: num(row.labour_rate_cents_per_m2),
     labourCostCentsPerM2: intOrNull(row.labour_cost_cents_per_m2),
     defaultMarginBp: num(row.default_margin_bp),

@@ -690,7 +690,7 @@ export function AppStoreProvider({ children }: { children: ReactNode }) {
           generatedAt: order.generatedAt,
           adapter,
           format,
-          status: order.status,
+          state: order.state,
           bomFingerprint: order.provenance.bomFingerprint,
           calcInputFingerprint: order.provenance.calcInputFingerprint,
           calcOutputFingerprint: order.provenance.calcOutputFingerprint,
@@ -708,7 +708,7 @@ export function AppStoreProvider({ children }: { children: ReactNode }) {
             'supplier.exported',
             'job',
             record.jobId,
-            `${record.number} (${format.toUpperCase()}, ${record.status.toLowerCase()}).`,
+            `${record.number} (${format.toUpperCase()}, ${record.state.toLowerCase().replace(/_/g, ' ')}).`,
           ),
         }));
         return record;

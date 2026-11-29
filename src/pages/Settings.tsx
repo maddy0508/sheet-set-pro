@@ -22,10 +22,6 @@ export function SettingsPage() {
     labourRate: String(company.labourRateCentsPerM2),
     labourCost: company.labourCostCentsPerM2 === null ? '' : String(company.labourCostCentsPerM2),
     defaultMarginBp: String(company.defaultMarginBp),
-    supplierName: company.supplierName ?? '',
-    supplierEmail: company.supplierEmail ?? '',
-    supplierAccount: company.supplierAccount ?? '',
-    supplierNotes: company.supplierNotes ?? '',
   });
 
   const save = () => {
@@ -42,10 +38,6 @@ export function SettingsPage() {
       labourRateCentsPerM2: Number(draft.labourRate) || 0,
       labourCostCentsPerM2: draft.labourCost.trim() === '' ? null : Number(draft.labourCost) || 0,
       defaultMarginBp: Number(draft.defaultMarginBp) || 0,
-      supplierName: draft.supplierName.trim() || null,
-      supplierEmail: draft.supplierEmail.trim() || null,
-      supplierAccount: draft.supplierAccount.trim() || null,
-      supplierNotes: draft.supplierNotes.trim() || null,
     });
   };
 
@@ -55,7 +47,6 @@ export function SettingsPage() {
     company.gstRegistered === null ? 'GST registration' : null,
     !company.gstRateConfirmed ? 'GST rate' : null,
     company.address === null ? 'business address' : null,
-    company.supplierName === null ? 'material supplier' : null,
   ].filter(Boolean) as string[];
 
   return (
@@ -155,46 +146,6 @@ export function SettingsPage() {
                 Invoices store the GST setting that applied when they were issued, so a later change never rewrites history.
                 BAS preparation and ATO lodgement are out of scope.
               </div>
-            </div>
-          </Card>
-
-          <Card
-            title="Material supplier"
-            subtitle="Who material orders are sent to. Nothing here is inferred from the catalogue."
-          >
-            <div className="form-row">
-              <Field label="Supplier name" hint={company.supplierName === null ? 'Not configured' : undefined}>
-                <TextInput
-                  value={draft.supplierName}
-                  onChange={(e) => setDraft({ ...draft, supplierName: e.target.value })}
-                  placeholder="Not configured"
-                />
-              </Field>
-              <Field label="Ordering email" hint={company.supplierEmail === null ? 'Not configured' : undefined}>
-                <TextInput
-                  value={draft.supplierEmail}
-                  onChange={(e) => setDraft({ ...draft, supplierEmail: e.target.value })}
-                  placeholder="orders@example.com"
-                />
-              </Field>
-              <Field label="Account reference" hint="Your account with the supplier.">
-                <TextInput
-                  value={draft.supplierAccount}
-                  onChange={(e) => setDraft({ ...draft, supplierAccount: e.target.value })}
-                  placeholder="Optional"
-                />
-              </Field>
-            </div>
-            <Field label="Delivery notes" hint="Printed on every order, e.g. call before delivery.">
-              <TextInput
-                value={draft.supplierNotes}
-                onChange={(e) => setDraft({ ...draft, supplierNotes: e.target.value })}
-                placeholder="Optional"
-              />
-            </Field>
-            <div className="small faint" style={{ marginTop: 10 }}>
-              Orders are issued from the job’s supplier tab. An order never carries prices, and an unverified
-              specification is stamped NOT FOR MANUFACTURE.
             </div>
           </Card>
 

@@ -185,7 +185,7 @@ export function JobWorkspace() {
             { id: 'materials', label: 'Materials', count: computation.bom.lines.length },
             {
               id: 'order',
-              label: 'Supplier order',
+              label: 'Material order',
               count: state.supplierExports.filter((entry) => entry.jobId === job.id).length,
             },
             { id: 'commercial', label: 'Estimate & quote', count: quotes.length },

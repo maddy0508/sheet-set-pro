@@ -4,7 +4,7 @@ import { describe, expect, it } from 'vitest';
 import type { CatalogueProfile } from '@/data/types';
 import { buildSupplierOrder } from '@/domain/supplier';
 import { renderSupplierOrderPdf } from './supplierPdf';
-import { orderInput } from '@/domain/supplier.fixture';
+import { completeOrderInput, linealBom, orderInput } from '@/domain/supplier.fixture';
 
 const base = orderInput();
 const profile: CatalogueProfile = base.profile as CatalogueProfile;
@@ -47,13 +47,33 @@ describe('supplier order PDF', () => {
     expect(text).toContain('3600');
     expect(text).toContain('DELIVER TO');
     expect(text).toContain('1 Test Street, Bendigo VIC 3550');
+    expect(text).toContain('ORDERED BY');
+    expect(text).toContain("Mitchell's Metal Roofing");
+    expect(text).not.toContain('SUPPLY TO');
+  });
+
+  it('prints a lineal quantity to the millimetre, not rounded to whole metres', async () => {
+    const order = buildSupplierOrder({ ...base, profile, bom: linealBom([3.45, 7.25]) });
+    const text = await textOf(order);
+    expect(text).toContain('3.450');
+    expect(text).toContain('7.250');
+    // The run is also printed in whole millimetres, so nothing is lost to a decimal point.
+    expect(text).toContain('3450');
+    expect(text).toContain('7250');
+  });
+
+  it('says the details are incomplete instead of claiming the order is not manufacturable', async () => {
+    const order = buildSupplierOrder({ ...base, profile });
+    expect(order.state).toBe('DETAILS_INCOMPLETE');
+    const text = await textOf(order);
+    expect(text).toContain('DETAILS INCOMPLETE');
+    expect(text).not.toContain('NOT FOR MANUFACTURE');
   });
 
   it('stamps an unverified specification so a printed copy cannot pass as a release', async () => {
-    const order = buildSupplierOrder({
-      ...base,
-      profile: { ...profile, verificationState: 'PARTIAL' },
-    });
+    const order = buildSupplierOrder(
+      completeOrderInput({ profile: { ...profile, verificationState: 'PARTIAL' } }),
+    );
     const text = await textOf(order);
     expect(text).toContain('NOT FOR MANUFACTURE');
     expect(text).toContain('BEFORE THIS ORDER CAN BE MANUFACTURED');
@@ -87,11 +107,12 @@ describe('supplier order PDF', () => {
       unitPriceCents: 0,
       isPlaceholder: false,
     }));
-    const order = buildSupplierOrder({
-      ...base,
-      profile: { ...profile, verificationState: 'PLACEHOLDER' },
-      bom: { lines: many, warnings: [], incomplete: false },
-    });
+    const order = buildSupplierOrder(
+      completeOrderInput({
+        profile: { ...profile, verificationState: 'PLACEHOLDER' },
+        bom: { lines: many, warnings: [], incomplete: false },
+      }),
+    );
     const parsed = await PDFDocument.load(await renderSupplierOrderPdf(order));
     expect(parsed.getPageCount()).toBeGreaterThan(1);
     const text = pdfText(parsed);

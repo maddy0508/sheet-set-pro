@@ -9,34 +9,48 @@ import { fingerprint } from '@/domain/units';
  *
  * It is built from the bill of materials, never from the screens: the lines, the product
  * specification and the calculation revision are copied across, so what the supplier is
- * asked to cut is exactly what was calculated. A specification that is not verified, a BOM
- * with a hole in it, or an outstanding order-grade condition marks the order NOT FOR
- * MANUFACTURE — it is still issued (a roofer needs to ask questions) but it cannot be
- * mistaken for a confirmed order.
+ * asked to cut is exactly what was calculated. Three states are kept apart, because they
+ * ask different things of the operator: the manufacturing gate has failed (do not cut),
+ * the gate has passed but the order is missing details (do not send yet), or both are
+ * settled (issue it).
  */
 
 export type SupplierLineKind = BomCategory;
+
+/** The order state is derived from the conditions; nothing sets it by hand. */
+export type SupplierOrderState = 'READY' | 'DETAILS_INCOMPLETE' | 'NOT_FOR_MANUFACTURE';
 
 export type SupplierOrderLine = {
   key: string;
   kind: SupplierLineKind;
   item: string;
   detail: string[];
-  /** Cut length for a sheet; null for anything measured in lineal metres or counted. */
+  /** Cut length in whole millimetres for a sheet; null for anything else. */
   lengthMm: number | null;
-  quantity: number;
+  /** Lineal run in whole millimetres for an item measured in metres; null otherwise. */
+  totalLengthMm: number | null;
+  /** The BOM quantity in millionths of `unit`. Authoritative: the calculation's own value. */
+  quantityMicro: number;
+  /** `quantityMicro` written exactly: a whole count, or metres to three decimals. */
+  quantity: string;
   unit: 'ea' | 'm';
   verified: boolean;
   note: string | null;
 };
 
 export type SupplierOrder = {
-  version: 1;
+  version: 2;
   heading: string;
   number: string;
   generatedAt: string;
-  status: 'READY' | 'BLOCKED';
-  supplier: { name: string | null; email: string | null; account: string | null; notes: string | null };
+  state: SupplierOrderState;
+  orderedBy: {
+    name: string;
+    address: string | null;
+    phone: string | null;
+    email: string | null;
+    abn: string | null;
+  };
   deliverTo: {
     name: string;
     address: string | null;
@@ -59,6 +73,7 @@ export type SupplierOrder = {
     sourceNote: string;
   };
   lines: SupplierOrderLine[];
+  /** Manufacturing conditions that have failed or are unverified. */
   blockers: string[];
   /** Business facts nobody has supplied yet. Listed, never guessed. */
   placeholders: string[];
@@ -89,27 +104,70 @@ export type SupplierOrderInput = {
   requiredBy: string | null;
 };
 
-function quantityOf(quantityMicro: number): number {
-  return Math.round(quantityMicro / 1_000_000);
+const INVALID_QUANTITY = 'The bill of materials supplied an invalid quantity for this line.';
+
+/** Whole millimetres from millionths of a metre, using integer arithmetic only. */
+function millimetresFromMicro(quantityMicro: number): number {
+  return Math.round(quantityMicro / 1_000);
 }
 
-function lineFromBom(line: BomResult['lines'][number]): SupplierOrderLine {
+function isUsableQuantity(quantityMicro: number): boolean {
+  return Number.isFinite(quantityMicro) && quantityMicro >= 0;
+}
+
+/** Metres with three decimals, written from whole millimetres so nothing is rounded away. */
+export function formatMetres(totalLengthMm: number): string {
+  const sign = totalLengthMm < 0 ? '-' : '';
+  const magnitude = Math.abs(Math.trunc(totalLengthMm));
+  const whole = Math.floor(magnitude / 1_000);
+  const fraction = String(magnitude % 1_000).padStart(3, '0');
+  return `${sign}${whole}.${fraction}`;
+}
+
+/** The quantity as a document prints it: metres to the millimetre, or a whole count. */
+export function formatQuantity(line: SupplierOrderLine): string {
+  return `${line.quantity} ${line.unit}`;
+}
+
+type LineBuild = { line: SupplierOrderLine; problem: string | null };
+
+function lineFromBom(line: BomResult['lines'][number]): LineBuild {
+  const usable = isUsableQuantity(line.quantityMicro);
   const detail: string[] = [];
+  const unit = line.unit === 'm' ? 'm' : 'ea';
+  const totalLengthMm = unit === 'm' && usable ? millimetresFromMicro(line.quantityMicro) : null;
   if (line.category === 'sheet' && line.lengthMm) detail.push(`Cut to ${line.lengthMm} mm`);
   if (line.category === 'flashing') detail.push('Lineal metres of finished run');
+  if (totalLengthMm !== null) detail.push(`Total ${totalLengthMm} mm`);
+
+  const note = [line.note ?? null, usable ? null : INVALID_QUANTITY].filter(Boolean).join(' ') || null;
 
   return {
-    key: line.key,
-    kind: line.category,
-    item: line.description,
-    detail,
-    lengthMm: line.category === 'sheet' ? (line.lengthMm ?? null) : null,
-    quantity: quantityOf(line.quantityMicro),
-    unit: line.unit === 'm' ? 'm' : 'ea',
-    verified: !line.isPlaceholder,
-    note: line.note ?? null,
+    line: {
+      key: line.key,
+      kind: line.category,
+      item: line.description,
+      detail,
+      lengthMm: line.category === 'sheet' ? (line.lengthMm ?? null) : null,
+      totalLengthMm,
+      quantityMicro: usable ? line.quantityMicro : 0,
+      quantity:
+        unit === 'm'
+          ? formatMetres(totalLengthMm ?? 0)
+          : String(usable ? Math.round(line.quantityMicro / 1_000_000) : 0),
+      unit,
+      verified: !line.isPlaceholder,
+      note,
+    },
+    problem: usable ? null : `${INVALID_QUANTITY} (${line.description})`,
   };
 }
+
+const HEADINGS: Record<SupplierOrderState, string> = {
+  READY: 'MATERIAL ORDER',
+  DETAILS_INCOMPLETE: 'MATERIAL ORDER — DETAILS INCOMPLETE',
+  NOT_FOR_MANUFACTURE: 'MATERIAL ORDER — NOT FOR MANUFACTURE',
+};
 
 export function buildSupplierOrder(input: SupplierOrderInput): SupplierOrder {
   const { company, customer, job, profile, bom, layout, calculation } = input;
@@ -122,26 +180,32 @@ export function buildSupplierOrder(input: SupplierOrderInput): SupplierOrder {
   // once on the order however many checks noticed it.
   if (verification !== 'VERIFIED') blockers.push('Product specification is not verified.');
   blockers.push(...input.orderBlockers);
+
+  const built = layout.ok ? bom.lines.map(lineFromBom) : [];
+  for (const entry of built) if (entry.problem) blockers.push(entry.problem);
+  const lines = built.map((entry) => entry.line);
+
   const uniqueBlockers = [...new Set(blockers.filter(Boolean))];
 
   const placeholders: string[] = [];
-  if (!company.supplierName) placeholders.push('Supplier is not configured in settings.');
-  if (!company.supplierEmail) placeholders.push('Supplier email is not configured.');
-  if (!company.supplierAccount) placeholders.push('Supplier account reference is not configured.');
   if (!company.address) placeholders.push('Business address is not confirmed.');
   if (!input.colour) placeholders.push('Colour is not recorded on this job.');
   if (!input.requiredBy) placeholders.push('Required-by date is not recorded on this job.');
 
-  const status: SupplierOrder['status'] = uniqueBlockers.length === 0 ? 'READY' : 'BLOCKED';
+  // The manufacturing gate is answered first: an order that cannot be cut is not merely
+  // incomplete, and saying so twice would blur which condition the operator has to fix.
+  const state: SupplierOrderState =
+    uniqueBlockers.length > 0 ? 'NOT_FOR_MANUFACTURE' : placeholders.length > 0 ? 'DETAILS_INCOMPLETE' : 'READY';
 
   const content = {
-    version: 1 as const,
-    status,
-    supplier: {
-      name: company.supplierName,
-      email: company.supplierEmail,
-      account: company.supplierAccount,
-      notes: company.supplierNotes,
+    version: 2 as const,
+    state,
+    orderedBy: {
+      name: company.displayName,
+      address: company.address,
+      phone: company.phone,
+      email: company.email,
+      abn: company.abn,
     },
     deliverTo: {
       name: customer?.name ?? 'Customer not recorded',
@@ -165,7 +229,7 @@ export function buildSupplierOrder(input: SupplierOrderInput): SupplierOrder {
       sourceNote: profile?.sourceNote ?? 'No catalogue source recorded.',
     },
     // A failed layout means nothing was calculated, so there is nothing to order.
-    lines: layout.ok ? bom.lines.map(lineFromBom) : [],
+    lines,
     blockers: uniqueBlockers,
     placeholders,
     provenance: {
@@ -181,7 +245,7 @@ export function buildSupplierOrder(input: SupplierOrderInput): SupplierOrder {
 
   return {
     ...content,
-    heading: status === 'READY' ? 'MATERIAL ORDER' : 'MATERIAL ORDER — NOT FOR MANUFACTURE',
+    heading: HEADINGS[state],
     number: input.number,
     generatedAt: input.generatedAt,
     fingerprint: fingerprint(content),
@@ -189,11 +253,11 @@ export function buildSupplierOrder(input: SupplierOrderInput): SupplierOrder {
 }
 
 /**
- * Supplier-specific output.
+ * The written forms of one order.
  *
- * A supplier's ordering desk wants a fixed set of columns, and every one is different. The
- * adapter is the seam: the order is built once, and each adapter only decides how it is
- * written out. Adding a supplier is a new adapter, never a change to the domain.
+ * A cutting schedule and a full material list carry the same order in different shapes. The
+ * adapter is the seam: the order is built once, and an adapter only decides how it is
+ * written out, so no format can disagree with the calculation.
  */
 export type SupplierAdapter = {
   id: string;
@@ -211,20 +275,44 @@ function csvRows(rows: (string | number | null)[][]): string {
   return rows.map((row) => row.map(cell).join(',')).join('\n');
 }
 
+/** A document that is not ready says so in its own first row, in the same words everywhere. */
 function statusLine(order: SupplierOrder): string[] {
-  return order.status === 'READY' ? [] : [`${order.heading} — specification not verified`];
+  if (order.state === 'READY') return [];
+  const reason =
+    order.state === 'NOT_FOR_MANUFACTURE' ? 'NOT FOR MANUFACTURE' : 'DETAILS INCOMPLETE — DO NOT ORDER YET';
+  return [`${order.heading} — ${reason}`];
+}
+
+function lengthCell(line: SupplierOrderLine): string {
+  if (line.lengthMm !== null) return String(line.lengthMm);
+  if (line.totalLengthMm !== null) return String(line.totalLengthMm);
+  if (line.kind === 'sheet') return 'Cut length not recorded';
+  return '';
 }
 
 const genericAdapter: SupplierAdapter = {
   id: 'generic',
-  label: 'Generic supplier order',
+  label: 'Generic material order',
   description: 'One row per item, with the specification, cut length, quantity and verification state.',
   csv: (order) =>
     csvRows([
       ...statusLine(order).map((line) => [line]),
-      ['Item', 'Description', 'Material', 'Thickness', 'Colour', 'Length (mm)', 'Quantity', 'Unit', 'Verified', 'Note'],
+      [
+        'Item',
+        'Category',
+        'Description',
+        'Material',
+        'Thickness',
+        'Colour',
+        'Cut length (mm)',
+        'Quantity',
+        'Unit',
+        'Verified',
+        'Note',
+      ],
       ...order.lines.map((line) => [
         line.item,
+        line.kind,
         line.detail.join(' · ') || line.item,
         order.product.material,
         order.product.thickness,
@@ -238,15 +326,29 @@ const genericAdapter: SupplierAdapter = {
     ]),
 };
 
+/**
+ * A cutting schedule. Every row names the material it is for, because a column of lengths
+ * with no item beside it is not an instruction: a flashing measured in lineal metres and a
+ * count of fasteners belong in the same schedule only when each says what it is.
+ */
 const cutListAdapter: SupplierAdapter = {
   id: 'cut-list',
-  label: 'Cut list',
-  description: 'Sheet lengths and quantities only, for a supplier who takes a cutting schedule.',
+  label: 'Cut list and material schedule',
+  description:
+    'Sheets with their cut lengths, then the flashings and fixings, each named with its quantity and unit.',
   csv: (order) =>
     csvRows([
       ...statusLine(order).map((line) => [line]),
-      ['Length (mm)', 'Quantity'],
-      ...order.lines.map((line) => [line.lengthMm, line.quantity]),
+      ['Item', 'Category', 'Description', 'Length (mm)', 'Quantity', 'Unit', 'Verified'],
+      ...order.lines.map((line) => [
+        line.item,
+        line.kind,
+        line.detail.join(' · ') || line.item,
+        lengthCell(line),
+        line.quantity,
+        line.unit,
+        line.verified ? 'Yes' : 'No',
+      ]),
     ]),
 };
 

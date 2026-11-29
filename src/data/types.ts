@@ -16,10 +16,6 @@ export type Company = {
   email: string | null;
   phone: string | null;
   /** Who a material order is sent to. Null until the operator records it. */
-  supplierName: string | null;
-  supplierEmail: string | null;
-  supplierAccount: string | null;
-  supplierNotes: string | null;
   labourRateCentsPerM2: number;
   /** What an installed square metre costs the business. Null until the operator records it. */
   labourCostCentsPerM2: number | null;
@@ -271,6 +267,8 @@ export type ActivityEvent = {
 
 export type SupplierExportFormat = 'pdf' | 'csv';
 
+export type SupplierOrderState = 'READY' | 'DETAILS_INCOMPLETE' | 'NOT_FOR_MANUFACTURE';
+
 /**
  * One supplier order exactly as it was written out. History: never edited, never deleted.
  * `payload` is the whole order, so the record answers "what did we send?" without
@@ -283,7 +281,7 @@ export type SupplierExport = {
   generatedAt: string;
   adapter: string;
   format: SupplierExportFormat;
-  status: 'READY' | 'BLOCKED';
+  state: SupplierOrderState;
   bomFingerprint: string;
   calcInputFingerprint: string | null;
   calcOutputFingerprint: string | null;

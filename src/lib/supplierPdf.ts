@@ -24,8 +24,17 @@ function formatDate(value: string): string {
 }
 
 function lengthLabel(line: SupplierOrderLine): string {
-  return line.lengthMm === null ? '—' : String(line.lengthMm);
+  if (line.lengthMm !== null) return String(line.lengthMm);
+  if (line.totalLengthMm !== null) return String(line.totalLengthMm);
+  return line.kind === 'sheet' ? 'Not recorded' : '—';
 }
+
+/** The stamp a document carries: a failed gate is not the same as missing details. */
+const STAMP: Record<SupplierOrder['state'], string | null> = {
+  READY: null,
+  DETAILS_INCOMPLETE: 'DETAILS INCOMPLETE',
+  NOT_FOR_MANUFACTURE: 'NOT FOR MANUFACTURE',
+};
 
 /**
  * Renders the material order a supplier receives. There are no prices: this is a cutting
@@ -99,8 +108,9 @@ export async function renderSupplierOrderPdf(order: SupplierOrder): Promise<Uint
     page = pdf.addPage([PAGE_WIDTH, PAGE_HEIGHT]);
     y = PAGE_HEIGHT - MARGIN;
     text(`${order.heading} ${order.number} — continued`, { x: MARGIN, y: y - 10, size: 9, colour: muted });
-    if (order.status !== 'READY') {
-      rightText('NOT FOR MANUFACTURE', { xRight: MARGIN + CONTENT_WIDTH, y: y - 10, size: 9, font: bold, colour: warn });
+    const stamp = STAMP[order.state];
+    if (stamp) {
+      rightText(stamp, { xRight: MARGIN + CONTENT_WIDTH, y: y - 10, size: 9, font: bold, colour: warn });
     }
     y -= 30;
   };
@@ -110,29 +120,31 @@ export async function renderSupplierOrderPdf(order: SupplierOrder): Promise<Uint
   };
 
   // Letterhead
-  text(order.heading, { x: MARGIN, y: y - 16, size: 15, font: bold, colour: order.status === 'READY' ? ink : warn });
+  text(order.heading, { x: MARGIN, y: y - 16, size: 15, font: bold, colour: order.state === 'READY' ? ink : warn });
   rightText(order.number, { xRight: MARGIN + CONTENT_WIDTH, y: y - 16, size: 15, font: bold });
   y -= 34;
   text(`Generated ${formatDate(order.generatedAt)}`, { x: MARGIN, y, size: 9, colour: muted });
-  if (order.status !== 'READY') {
-    rightText('NOT FOR MANUFACTURE', { xRight: MARGIN + CONTENT_WIDTH, y, size: 10, font: bold, colour: warn });
+  const headStamp = STAMP[order.state];
+  if (headStamp) {
+    rightText(headStamp, { xRight: MARGIN + CONTENT_WIDTH, y, size: 10, font: bold, colour: warn });
   }
   y -= 10;
   ruleLine(y);
   y -= 22;
 
-  // Supplier and delivery
-  text('SUPPLY TO', { x: MARGIN, y, size: 7.5, colour: muted });
+  // Who the order comes from, and where the material goes
+  text('ORDERED BY', { x: MARGIN, y, size: 7.5, colour: muted });
   text('DELIVER TO', { x: MARGIN + 280, y, size: 7.5, colour: muted });
   y -= 14;
-  text(order.supplier.name ?? 'Supplier not configured', { x: MARGIN, y, size: 10.5, font: bold });
+  text(order.orderedBy.name, { x: MARGIN, y, size: 10.5, font: bold });
   text(order.deliverTo.name, { x: MARGIN + 280, y, size: 10.5, font: bold });
   y -= 12;
 
   const supplierLines = [
-    order.supplier.email,
-    order.supplier.account ? `Account ${order.supplier.account}` : null,
-    order.supplier.notes,
+    order.orderedBy.address,
+    order.orderedBy.phone,
+    order.orderedBy.email,
+    order.orderedBy.abn ? `ABN ${order.orderedBy.abn}` : null,
   ].filter((line): line is string => Boolean(line));
   const deliveryLines = [
     order.deliverTo.address,
@@ -225,7 +237,7 @@ export async function renderSupplierOrderPdf(order: SupplierOrder): Promise<Uint
       rowY -= 11;
     }
     rightText(lengthLabel(line), { xRight: COL_LENGTH, y, size: 9 });
-    rightText(String(line.quantity), { xRight: COL_QTY, y, size: 9 });
+    rightText(line.quantity, { xRight: COL_QTY, y, size: 9 });
     rightText(line.unit, { xRight: COL_UNIT, y, size: 9 });
     for (const note of noteLines) {
       text(note, { x: COL_DETAIL, y: rowY, size: 8, colour: note === line.note ? muted : warn });

@@ -1,6 +1,20 @@
 import { createClient } from '@supabase/supabase-js';
 import { describe, expect, it } from 'vitest';
-import type { Allocation, AppState, Customer, Evidence, Invoice, Job, Measurement, Payment, Plane, Quote } from './types';
+import type {
+  Allocation,
+  AppState,
+  Customer,
+  Evidence,
+  Invoice,
+  Job,
+  Measurement,
+  Payment,
+  Plane,
+  Quote,
+  SupplierExport,
+} from './types';
+import { buildSupplierOrder } from '@/domain/supplier';
+import { completeOrderInput } from '@/domain/supplier.fixture';
 import { captureInvoiceSnapshot } from '@/lib/document';
 import { claimWorkspace, fetchWorkspaceStatus, loadWorkspace, persistStateChange } from './remote';
 
@@ -241,6 +255,70 @@ run('persistence over the real API', () => {
     await persistStateChange(afterSupersede, accepted);
     const afterAccept = await loadWorkspace();
     expect(afterAccept.quotes[0].status).toBe('accepted');
+  });
+
+  it('records a material order export, reloads it, and refuses to rewrite it', async () => {
+    const before = await loadWorkspace();
+    const target = before.jobs[0];
+    expect(target).toBeDefined();
+
+    const order = buildSupplierOrder(
+      completeOrderInput({
+        job: { ...completeOrderInput().job, id: target.id, jobNumber: target.jobNumber, title: target.title },
+      }),
+    );
+    const record: SupplierExport = {
+      id: 'e1e1e1e1-2222-4222-8222-000000000001',
+      jobId: target.id,
+      number: 'SO-0001',
+      generatedAt: stamp,
+      adapter: 'cut-list',
+      format: 'csv',
+      state: order.state,
+      bomFingerprint: order.provenance.bomFingerprint,
+      calcInputFingerprint: order.provenance.calcInputFingerprint,
+      calcOutputFingerprint: order.provenance.calcOutputFingerprint,
+      engineVersion: order.provenance.engineVersion,
+      totalSheets: order.provenance.totalSheets,
+      totalSheetLengthMm: order.provenance.totalSheetLengthMm,
+      payload: order,
+      createdAt: stamp,
+    };
+
+    await persistStateChange(before, { ...before, supplierExports: [record] });
+
+    const reloaded = await loadWorkspace();
+    const stored = reloaded.supplierExports.find((entry) => entry.id === record.id);
+    expect(stored).toBeDefined();
+    // PostgREST returns timestamps in its own textual form, so the instant is compared.
+    expect(new Date(stored!.createdAt).toISOString()).toBe(record.createdAt);
+    expect(stored).toMatchObject({
+      jobId: record.jobId,
+      number: record.number,
+      adapter: record.adapter,
+      format: record.format,
+      state: record.state,
+      bomFingerprint: record.bomFingerprint,
+      calcInputFingerprint: record.calcInputFingerprint,
+      calcOutputFingerprint: record.calcOutputFingerprint,
+      engineVersion: record.engineVersion,
+      totalSheets: record.totalSheets,
+      totalSheetLengthMm: record.totalSheetLengthMm,
+      payload: record.payload,
+    });
+    expect(stored?.payload.lines[1].quantity).toBe('12.000');
+
+    // The same load again is a refresh, not a second copy.
+    expect((await loadWorkspace()).supplierExports).toHaveLength(1);
+
+    const rewritten: AppState = {
+      ...reloaded,
+      supplierExports: reloaded.supplierExports.map((entry) =>
+        entry.id === record.id ? { ...entry, number: 'SO-9999' } : entry,
+      ),
+    };
+    await expect(persistStateChange(reloaded, rewritten)).rejects.toThrow(/history|permission denied/i);
+    expect((await loadWorkspace()).supplierExports[0].number).toBe('SO-0001');
   });
 
   it('enforces allocation limits and freezes issued documents in the database', async () => {

@@ -1,6 +1,8 @@
 import { describe, expect, it } from 'vitest';
 import { createInitialState } from '@/data/seed';
-import type { AppState } from '@/data/types';
+import type { AppState, SupplierExport } from '@/data/types';
+import { buildSupplierOrder } from '@/domain/supplier';
+import { completeOrderInput } from '@/domain/supplier.fixture';
 import { backupJson, createBackup, readBackup, restoreBlocker, summariseBackup } from './backup';
 
 function workspace(): AppState {
@@ -35,6 +37,30 @@ function workspace(): AppState {
     updatedAt: '2026-11-01T00:00:00.000Z',
   };
   return { ...base, customers: [customer], jobs: [job] };
+}
+
+const ORDER = buildSupplierOrder(completeOrderInput());
+
+const exportRecord: SupplierExport = {
+  id: 'eeeeeeee-1111-4111-8111-000000000001',
+  jobId: 'j1',
+  number: 'SO-0001',
+  generatedAt: '2026-11-27T04:00:00.000Z',
+  adapter: 'generic',
+  format: 'pdf',
+  state: 'READY',
+  bomFingerprint: ORDER.provenance.bomFingerprint,
+  calcInputFingerprint: 'in-abc',
+  calcOutputFingerprint: 'out-def',
+  engineVersion: '1.0.0',
+  totalSheets: 16,
+  totalSheetLengthMm: 57_600,
+  payload: ORDER,
+  createdAt: '2026-11-27T04:00:01.000Z',
+};
+
+function withExport(state: AppState): AppState {
+  return { ...state, supplierExports: [exportRecord] };
 }
 
 describe('workspace backup', () => {
@@ -113,5 +139,56 @@ describe('workspace backup', () => {
   it('describes what a backup holds', () => {
     const backup = createBackup(workspace());
     expect(summariseBackup(backup)).toBe('1 customer · 2 catalogue · 1 job · 1 activity event');
+  });
+
+  it('counts supplier exports and covers them with the checksum', () => {
+    const without = createBackup(workspace());
+    const withOne = createBackup(withExport(workspace()));
+    expect(without.counts.supplierExports).toBe(0);
+    expect(withOne.counts.supplierExports).toBe(1);
+    expect(withOne.checksum).not.toBe(without.checksum);
+    expect(summariseBackup(withOne)).toContain('1 supplier order');
+  });
+
+  it('restores an export with its fingerprints, payload and calculation reference intact', () => {
+    const read = readBackup(backupJson(createBackup(withExport(workspace()))));
+    expect(read.ok).toBe(true);
+    if (!read.ok) return;
+    expect(read.warnings).toEqual([]);
+    const restored = read.backup.state.supplierExports[0];
+    expect(restored).toEqual(exportRecord);
+    expect(restored.payload.provenance.calcOutputFingerprint).toBe('out-def');
+    expect(restored.payload.provenance.bomFingerprint).toBe(exportRecord.bomFingerprint);
+    expect(restored.payload.lines[1].quantity).toBe('12.000');
+  });
+
+  it('refuses a backup whose export belongs to a job the file does not contain', () => {
+    const backup = createBackup(withExport(workspace()));
+    const broken = { ...backup, state: { ...backup.state, jobs: [] } };
+    const read = readBackup(JSON.stringify(broken));
+    expect(read.ok).toBe(false);
+    if (read.ok) return;
+    expect(read.problems.join(' ')).toContain('supplierExports[0] SO-0001: belongs to job j1');
+  });
+
+  it('refuses a backup that has no supplier export list at all', () => {
+    const backup = createBackup(workspace());
+    const { supplierExports: _omitted, ...rest } = backup.state;
+    const read = readBackup(JSON.stringify({ ...backup, state: rest }));
+    expect(read.ok).toBe(false);
+    if (read.ok) return;
+    expect(read.problems).toContain('The backup has no supplierExports list.');
+  });
+
+  it('will not restore over export history in a shared workspace, because history is kept', () => {
+    const onlyExports: AppState = {
+      ...createInitialState(),
+      customers: [],
+      catalogue: [],
+      jobs: [],
+      activity: [],
+      supplierExports: [exportRecord],
+    };
+    expect(restoreBlocker(onlyExports, 'remote')).toContain('supplierExports');
   });
 });

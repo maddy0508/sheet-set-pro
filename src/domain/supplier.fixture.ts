@@ -63,6 +63,25 @@ export const BOM: BomResult = {
 
 export const LAYOUT = { ok: true as const, planes: [], totalSheets: 16, totalSheetLengthMm: 57_600 };
 
+/** A BOM whose lineal items carry lengths that are not whole metres. */
+export function linealBom(metres: number[]): BomResult {
+  return {
+    ...BOM,
+    lines: [
+      BOM.lines[0],
+      ...metres.map((value, index) => ({
+        key: `flashing-${index}`,
+        description: `Flashing run ${index + 1}`,
+        category: 'flashing' as const,
+        quantityMicro: Math.round(value * 1_000_000),
+        unit: 'm' as const,
+        unitPriceCents: 2320,
+        isPlaceholder: false,
+      })),
+    ],
+  };
+}
+
 export function orderInput(overrides: Partial<SupplierOrderInput> = {}): SupplierOrderInput {
   return {
     number: 'SO-0001',
@@ -78,10 +97,6 @@ export function orderInput(overrides: Partial<SupplierOrderInput> = {}): Supplie
       address: null,
       phone: null,
       email: null,
-      supplierName: 'Example Roofing Supplies',
-      supplierEmail: 'orders@example.com',
-      supplierAccount: 'MMR-118',
-      supplierNotes: 'Deliver to site, call ahead.',
       labourRateCentsPerM2: 4500,
       labourCostCentsPerM2: null,
       defaultMarginBp: 2500,
@@ -126,3 +141,13 @@ export function orderInput(overrides: Partial<SupplierOrderInput> = {}): Supplie
   };
 }
 
+/** The same order with every order detail the operator has to supply recorded. */
+export function completeOrderInput(overrides: Partial<SupplierOrderInput> = {}): SupplierOrderInput {
+  const base = orderInput();
+  return orderInput({
+    company: { ...base.company, address: '12 Example Road, Bendigo VIC 3550' },
+    colour: 'Monument',
+    requiredBy: '2026-12-10',
+    ...overrides,
+  });
+}

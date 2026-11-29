@@ -13,6 +13,25 @@ import { IconAlert, IconCheck, IconDoc } from '@/ui/icons';
 import { downloadSupplierOrderPdf } from '@/lib/supplierPdf';
 import type { JobTabProps } from './types';
 
+const STATE_LABEL: Record<SupplierOrder['state'], string> = {
+  READY: 'Ready to order',
+  DETAILS_INCOMPLETE: 'Details incomplete',
+  NOT_FOR_MANUFACTURE: 'Not for manufacture',
+};
+
+/** The state and the reason for it, in one place, so the screen cannot disagree with the file. */
+function STATE_HINT(order: SupplierOrder): string {
+  if (order.state === 'NOT_FOR_MANUFACTURE') {
+    const count = order.blockers.length;
+    return `${count} manufacturing condition${count === 1 ? '' : 's'} outstanding`;
+  }
+  if (order.state === 'DETAILS_INCOMPLETE') {
+    const count = order.placeholders.length;
+    return `${count} order detail${count === 1 ? '' : 's'} still to record`;
+  }
+  return 'Verified specification, complete BOM and every order detail recorded';
+}
+
 const KIND_LABEL: Record<string, string> = {
   sheet: 'Sheets',
   flashing: 'Flashings',
@@ -147,7 +166,9 @@ export function OrderTab({ job, computation, profile }: JobTabProps) {
     setNotice('Job details saved for the order.');
   };
 
-  const totalSheets = preview.lines.filter((line) => line.kind === 'sheet').reduce((sum, line) => sum + line.quantity, 0);
+  const totalSheets = preview.lines
+    .filter((line) => line.kind === 'sheet')
+    .reduce((sum, line) => sum + Math.round(line.quantityMicro / 1_000_000), 0);
   const cutLengths = new Set(preview.lines.filter((line) => line.kind === 'sheet' && line.lengthMm).map((line) => line.lengthMm));
 
   return (
@@ -156,8 +177,8 @@ export function OrderTab({ job, computation, profile }: JobTabProps) {
         <Stat
           accent
           label="Order status"
-          value={preview.status === 'READY' ? 'Ready' : 'Blocked'}
-          hint={preview.status === 'READY' ? 'Verified specification and complete BOM' : `${preview.blockers.length} condition${preview.blockers.length === 1 ? '' : 's'} outstanding`}
+          value={STATE_LABEL[preview.state]}
+          hint={STATE_HINT(preview)}
         />
         <Stat label="Sheet lines" value={totalSheets} hint={`${cutLengths.size} distinct cut length${cutLengths.size === 1 ? '' : 's'}`} />
         <Stat label="Flashing / fixing lines" value={preview.lines.length - preview.lines.filter((line) => line.kind === 'sheet').length} hint="Lineal metres and counts" />
@@ -191,7 +212,7 @@ export function OrderTab({ job, computation, profile }: JobTabProps) {
 
       <div className="grid grid-sidebar">
         <Card
-          title="Supplier order"
+          title="Material order"
           subtitle={`${preview.heading} · ${preview.number}`}
           tight
           action={
@@ -230,7 +251,7 @@ export function OrderTab({ job, computation, profile }: JobTabProps) {
                       {line.note && <div className="faint">{line.note}</div>}
                     </td>
                     <td className="num">{line.lengthMm === null ? '—' : `${line.lengthMm} mm`}</td>
-                    <td className="num">{line.quantity.toLocaleString('en-AU')}</td>
+                    <td className="num">{line.quantity}</td>
                     <td>{line.unit}</td>
                     <td>
                       {line.verified ? <Badge tone="ok">Verified</Badge> : <Badge tone="warn">Unverified</Badge>}
@@ -275,23 +296,6 @@ export function OrderTab({ job, computation, profile }: JobTabProps) {
             </dl>
           </Card>
 
-          <Card title="Supplier" subtitle="Set in Settings · used on every order">
-            {company.supplierName ? (
-              <dl className="kv">
-                <dt>Name</dt>
-                <dd>{company.supplierName}</dd>
-                <dt>Email</dt>
-                <dd>{company.supplierEmail ?? <span className="faint">Not configured</span>}</dd>
-                <dt>Account</dt>
-                <dd>{company.supplierAccount ?? <span className="faint">Not configured</span>}</dd>
-              </dl>
-            ) : (
-              <Notice tone="warn" icon={<IconAlert />}>
-                No supplier is configured. The order prints a placeholder so the gap is visible rather than invented.
-              </Notice>
-            )}
-          </Card>
-
           <Card title="Job details for the order" subtitle="Recorded on the job, never assumed">
             <div className="grid" style={{ gap: 12 }}>
               <Field label="Roof colour">
@@ -316,8 +320,8 @@ export function OrderTab({ job, computation, profile }: JobTabProps) {
             </div>
           </Card>
 
-          <Card title="Output format" subtitle="Each adapter writes the same order differently">
-            <Field label="Adapter">
+          <Card title="Output format" subtitle="Each format writes the same order differently">
+            <Field label="Format">
               <select className="input" value={adapterId} onChange={(event) => setAdapterId(event.target.value)}>
                 {SUPPLIER_ADAPTERS.map((candidate) => (
                   <option key={candidate.id} value={candidate.id}>
@@ -390,7 +394,13 @@ export function OrderTab({ job, computation, profile }: JobTabProps) {
                   <td>{entry.format.toUpperCase()}</td>
                   <td className="small">{adapterById(entry.adapter).label}</td>
                   <td>
-                    {entry.status === 'READY' ? <Badge tone="ok">Ready</Badge> : <Badge tone="warn">Not for manufacture</Badge>}
+                    {entry.state === 'READY' ? (
+                      <Badge tone="ok">Ready</Badge>
+                    ) : entry.state === 'DETAILS_INCOMPLETE' ? (
+                      <Badge tone="info">Details incomplete</Badge>
+                    ) : (
+                      <Badge tone="warn">Not for manufacture</Badge>
+                    )}
                   </td>
                   <td className="mono small">{entry.bomFingerprint}</td>
                 </tr>
