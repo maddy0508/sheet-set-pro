@@ -113,6 +113,9 @@ export async function renderPdf(doc: CommercialDocument): Promise<Uint8Array> {
   if (doc.status.status === 'voided') {
     rightText('VOID', { xRight: MARGIN + CONTENT_WIDTH, y: rightY, size: 11, font: bold });
     rightY -= 12;
+  } else if (doc.status.status === 'superseded') {
+    rightText('SUPERSEDED', { xRight: MARGIN + CONTENT_WIDTH, y: rightY, size: 11, font: bold });
+    rightY -= 12;
   }
 
   y = Math.min(leftY, rightY) - 12;
@@ -221,6 +224,10 @@ export async function renderPdf(doc: CommercialDocument): Promise<Uint8Array> {
   if (doc.status.status === 'voided') {
     currentNotes.push(
       `This invoice was voided${doc.status.voidReason ? `: ${doc.status.voidReason}` : ''}. It is retained for the record and is not payable.`,
+    );
+  } else if (doc.status.status === 'superseded') {
+    currentNotes.push(
+      'This draft invoice was superseded by a later invoice for the current roof revision. It is retained for the record and is not payable.',
     );
   }
   for (const note of [...doc.notes, ...currentNotes]) {

@@ -7,6 +7,8 @@ import type { LayoutResult } from '@/domain/layout';
 import { computeLayout } from '@/domain/layout';
 import { degToMicro } from '@/domain/units';
 import { totalAreaMm2 } from '@/domain/geometry';
+import type { ApprovalState } from '@/domain/approval';
+import { evaluateApproval } from '@/domain/approval';
 
 export function profileToContext(profile: CatalogueProfile | null): CatalogueContext {
   if (!profile) return EMPTY_CATALOGUE;
@@ -55,6 +57,7 @@ export type JobComputation = {
   areaMm2: number;
   verifiedControlDimensions: number;
   orderBlockers: string[];
+  approval: ApprovalState;
 };
 
 export function computeJob(params: {
@@ -83,6 +86,8 @@ export function computeJob(params: {
   const verifiedControlDimensions = measurements.filter(
     (m) => m.isActive && m.kind === 'control_dimension' && m.grade === 'ORDER_GRADE',
   ).length;
+  const approval = evaluateApproval(job, planes);
+  const approvalCurrent = approval.state === 'CURRENT';
 
   return {
     issues,
@@ -91,6 +96,13 @@ export function computeJob(params: {
     bom,
     areaMm2: totalAreaMm2(planes),
     verifiedControlDimensions,
-    orderBlockers: orderGradeBlockers(planes, context, verifiedControlDimensions, job.operatorApproved),
+    orderBlockers: orderGradeBlockers(
+      planes,
+      context,
+      verifiedControlDimensions,
+      approvalCurrent,
+      approvalCurrent ? undefined : approval.reason,
+    ),
+    approval,
   };
 }
