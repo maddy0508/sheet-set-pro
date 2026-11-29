@@ -8,6 +8,8 @@ export type CatalogueContext = {
   maxLengthMm: number | null;
   hasLapRule: boolean;
   verificationState: 'PLACEHOLDER' | 'PARTIAL' | 'VERIFIED';
+  /** Absent on callers that predate the catalogue's record types. */
+  sourceType?: 'REAL' | 'TEST' | 'SYNTHETIC';
 };
 
 export const EMPTY_CATALOGUE: CatalogueContext = {
@@ -152,6 +154,12 @@ export function orderGradeBlockers(
   const blockers: string[] = [];
   if (planes.length === 0) blockers.push('No roof geometry captured.');
   if (catalogue.verificationState !== 'VERIFIED') blockers.push('Product specification is not verified.');
+  if (catalogue.sourceType === 'SYNTHETIC') {
+    blockers.push('The selected product is synthetic development data, so it cannot be ordered.');
+  }
+  if (catalogue.sourceType === 'TEST') {
+    blockers.push('The selected product is a test record, so it cannot be ordered.');
+  }
   if (catalogue.effectiveCoverMm === null) blockers.push('Effective cover width is missing.');
   if (catalogue.minPitchMicrodeg === null) blockers.push('Minimum pitch is missing.');
   if (catalogue.maxLengthMm === null) blockers.push('Maximum sheet length is missing.');
