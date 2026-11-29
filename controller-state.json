@@ -3,9 +3,9 @@
   "consecutive_failures": 0,
   "conversation_id": "651b8a73-0770-4a02-bf20-9e22faee7dce",
   "last_outcome": "progress",
-  "last_run_id": "9638409f-6781-46f4-99fc-148e3ec5f8bb",
-  "lease_expires_at": "",
-  "lease_run_id": "",
+  "last_run_id": "a959d180-2cae-40bf-85d9-78b43297b94c",
+  "lease_expires_at": "2026-11-29T13:52:13Z",
+  "lease_run_id": "a959d180-2cae-40bf-85d9-78b43297b94c",
   "next_task": "When the operator approves a new roof revision, surface any open quotes and orders that are now stale in the job attention list, with a one-click path to re-price.",
   "repo_path": "/workspace/project/sheet-set-pro",
   "runs": [
@@ -67,5 +67,5 @@
   ],
   "sandbox_id": "18YrsXHfQ6K3eR9j8dqDG5",
   "schema": 1,
-  "updated_at": "2026-11-29T13:06:45Z"
+  "updated_at": "2026-11-29T13:07:16Z"
 }
