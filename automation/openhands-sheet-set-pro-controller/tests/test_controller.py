@@ -615,13 +615,12 @@ class SessionTests(unittest.TestCase):
         progress = controller.Progress(frozenset(), frozenset(), "abc", False)
         with fake_sdk(attach_error=attach_error) as (created, Remote):
             with fake_development_workspace(development):
-                with mock.patch.object(controller, "ensure_sdk_runtime"):
-                    with mock.patch.object(
-                        controller, "verify_progress", return_value=progress
-                    ):
-                        result = controller.run_development_session(
-                            settings(), {}, state=state
-                        )
+                with mock.patch.object(
+                    controller, "verify_progress", return_value=progress
+                ):
+                    result = controller.run_development_session(
+                        settings(), {}, state=state
+                    )
         return result, created, Remote, development
 
     def test_the_first_run_creates_the_conversation_once(self):
@@ -683,6 +682,8 @@ class OrchestrationTests(unittest.TestCase):
             return result
 
         with mock.patch.object(
+            controller, "ensure_sdk_runtime"
+        ), mock.patch.object(
             controller, "prepare_state_repository", return_value="/repo"
         ), mock.patch.object(controller, "read_state", return_value=state), mock.patch.object(
             controller, "publish_state"
@@ -781,6 +782,38 @@ class OrchestrationTests(unittest.TestCase):
         self.assertFalse(state.lease_is_live())
         complete = [body for method, url, body in transport.calls if "/complete" in url]
         self.assertEqual(complete[-1]["status"], "FAILED")
+
+    def test_the_run_local_interpreter_is_chosen_before_any_sdk_import(self):
+        """A missing SDK must not surface as a ModuleNotFoundError from main()."""
+        order: list[str] = []
+        transport = RecordingTransport()
+
+        def fake_ensure() -> None:
+            order.append("ensure_sdk_runtime")
+
+        def fake_open(settings, env):
+            order.append("open_run_workspace")
+            raise controller.ControllerError("stop here")
+
+        with mock.patch.object(controller, "ensure_sdk_runtime", fake_ensure), \
+                mock.patch.object(controller, "open_run_workspace", fake_open):
+            code = controller.main(
+                environ={
+                    "OPENHANDS_API_KEY": "test-key",
+                    "AUTOMATION_EVENT_PAYLOAD": json.dumps(
+                        {"automation_id": settings().automation_id}
+                    ),
+                    "AUTOMATION_RUN_ID": "run-1",
+                    "AUTOMATION_CALLBACK_URL": (
+                        "https://app.all-hands.dev/api/automation/v1/runs/run-1/complete"
+                    ),
+                    "AUTOMATION_API_URL": "https://app.all-hands.dev/api/automation",
+                },
+                transport=transport,
+            )
+        self.assertEqual(order, ["ensure_sdk_runtime", "open_run_workspace"])
+        self.assertEqual(code, 1)
+        self.assertTrue(any("/complete" in path for path in transport.paths()))
 
     def test_the_stored_task_is_carried_forward(self):
         transport = RecordingTransport()

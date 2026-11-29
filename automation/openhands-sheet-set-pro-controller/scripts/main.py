@@ -1158,8 +1158,6 @@ def run_development_session(
     state: ControllerState,
 ) -> SessionResult:
     """Resume the persistent sandbox and conversation, then run one turn."""
-    ensure_sdk_runtime()
-
     from openhands.sdk import Conversation, RemoteConversation
     from openhands.sdk.automation import automation_conversation_kwargs
     from openhands.tools.preset.default import get_default_agent
@@ -1306,6 +1304,15 @@ def main(
         transport=transport,
         secrets=secrets,
     )
+
+    # Every SDK import below needs the run-local interpreter, so switch to it
+    # before anything else touches ``openhands``.
+    try:
+        ensure_sdk_runtime()
+    except ControllerError as exc:
+        LOG.error("Controller cannot start: %s", exc)
+        ledger.send(TERMINAL_FAILURE, error=str(exc))
+        return 1
 
     LOG.info(
         "Run %s of automation %s (repository %s, branch %s)",
