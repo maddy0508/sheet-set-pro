@@ -28,15 +28,18 @@ service source and the SDK, see README):
 
 from __future__ import annotations
 
+import base64
+import calendar
 import importlib.util
 import json
 import logging
 import os
 import re
-import subprocess
+import shlex
 import sys
-import traceback
 import time
+import traceback
+import uuid
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -47,11 +50,12 @@ from typing import Any, Callable, Iterator, Mapping, Sequence
 
 LOG = logging.getLogger("sheet-set-pro.controller")
 
-REPORT_RELATIVE_PATH = ".openhands/autonomous-run-result.json"
 AUTOMATION_API_VERSION = "v1"
 DEFAULT_HOST = "https://app.all-hands.dev"
 DEFAULT_REPOSITORY = "https://github.com/maddy0508/sheet-set-pro"
 DEFAULT_BRANCH = "main"
+DEFAULT_STATE_BRANCH = "automation/state"
+DEFAULT_DEVELOPMENT_BRANCH = "openhands/autonomous-dev"
 
 MAX_DISPATCH_ATTEMPTS = 3
 DISPATCH_RETRY_DELAY_SECONDS = 5
@@ -237,6 +241,10 @@ class Settings:
     branch: str
     callback_url: str
     callback_key: str
+    state_branch: str = DEFAULT_STATE_BRANCH
+    development_branch: str = DEFAULT_DEVELOPMENT_BRANCH
+    lease_seconds: float = 2700.0
+    conversation_budget_seconds: float = 1500.0
 
     @classmethod
     def from_env(cls, env: Mapping[str, str] | None = None) -> "Settings":
@@ -280,6 +288,15 @@ class Settings:
         # for a different credential.
         callback_key = (env.get("AUTOMATION_CALLBACK_API_KEY") or api_key).strip()
 
+        def number(name: str, default: float) -> float:
+            raw = (env.get(name) or "").strip()
+            if not raw:
+                return default
+            try:
+                return float(raw)
+            except ValueError:
+                raise ControllerError(f"{name} must be a number") from None
+
         return cls(
             api_base=resolve_api_base(env),
             api_key=api_key,
@@ -289,6 +306,16 @@ class Settings:
             branch=branch,
             callback_url=callback_url,
             callback_key=callback_key,
+            state_branch=first_non_empty(
+                env.get("SHEET_SET_PRO_STATE_BRANCH"), DEFAULT_STATE_BRANCH
+            ),
+            development_branch=first_non_empty(
+                env.get("SHEET_SET_PRO_DEVELOPMENT_BRANCH"), DEFAULT_DEVELOPMENT_BRANCH
+            ),
+            lease_seconds=number("SHEET_SET_PRO_LEASE_SECONDS", 2700.0),
+            conversation_budget_seconds=number(
+                "SHEET_SET_PRO_CONVERSATION_BUDGET_SECONDS", 1500.0
+            ),
         )
 
 
@@ -496,235 +523,232 @@ class CallbackLedger:
 
 
 # --------------------------------------------------------------------------- #
-# Result report
+# The agent's end-of-run report
 # --------------------------------------------------------------------------- #
 
+TRAILER_FIELDS = ("OUTCOME", "NEXT_TASK", "SUMMARY", "PR")
+_TRAILER_LINE = re.compile(
+    r"(?m)^[ \t]*(OUTCOME|NEXT_TASK|SUMMARY|PR)[ \t]*:[ \t]*(.*?)[ \t]*$"
+)
 
-def validate_report(data: Any) -> dict[str, Any]:
-    """Validate the report contract the agent must satisfy before ending a run."""
-    if not isinstance(data, dict):
-        raise ReportError("Result report must be a JSON object")
 
-    for key in ("outcome", "summary", "evidence", "pull_requests"):
-        if key not in data:
-            raise ReportError(f"Result report is missing {key}")
+@dataclass(frozen=True)
+class AgentReport:
+    outcome: str
+    next_task: str
+    summary: str
+    pr_url: str
 
-    outcome = data["outcome"]
+
+def parse_agent_report(text: str) -> AgentReport:
+    """Read the machine-readable trailer the prompt asks the agent to end with."""
+    if not isinstance(text, str) or not text.strip():
+        raise ReportError("The agent produced no final message to verify")
+
+    found: dict[str, str] = {}
+    for match in _TRAILER_LINE.finditer(text):
+        found[match.group(1).upper()] = match.group(2).strip()
+
+    outcome = found.get("OUTCOME", "").strip().lower()
     if outcome not in ACCEPTED_OUTCOMES:
-        raise ReportError(f"Invalid result outcome: {outcome!r}")
-
-    summary = data["summary"]
-    if not isinstance(summary, str) or not summary.strip():
-        raise ReportError("Result report summary must be a non-empty string")
-
-    evidence = data["evidence"]
-    if not isinstance(evidence, list):
-        raise ReportError("Result report evidence must be a list")
-    if not evidence:
-        raise ReportError("Result report evidence is empty")
-    if not all(isinstance(item, str) and item.strip() for item in evidence):
-        raise ReportError("Result report evidence entries must be non-empty strings")
-
-    pull_requests = data["pull_requests"]
-    if not isinstance(pull_requests, list):
-        raise ReportError("Result report pull_requests must be a list")
-    if not all(isinstance(item, str) and item.strip() for item in pull_requests):
-        raise ReportError("Result report pull_requests entries must be non-empty strings")
-
-    blockers = data.get("blockers", [])
-    if not isinstance(blockers, list):
-        raise ReportError("Result report blockers must be a list")
-
-    next_task = data.get("next_task", "")
-    if next_task is None:
-        next_task = ""
-    if not isinstance(next_task, str):
-        raise ReportError("Result report next_task must be a string")
-
-    if outcome == "progress" and not next_task.strip():
-        raise ReportError("A progress report must name the next task")
-    if outcome == "blocked" and not [b for b in blockers if str(b).strip()]:
-        raise ReportError("A blocked report must explain the blocker in blockers")
-
-    return {
-        "outcome": outcome,
-        "summary": summary.strip(),
-        "next_task": next_task.strip(),
-        "evidence": [item.strip() for item in evidence],
-        "pull_requests": [item.strip() for item in pull_requests],
-        "blockers": [str(item).strip() for item in blockers if str(item).strip()],
-    }
-
-
-def repository_slug(repository: str) -> str:
-    """Return ``owner/repo`` from the repository URL forms used in config."""
-    value = repository.strip().removesuffix(".git")
-    if value.startswith("git@"):
-        _, _, path = value.partition(":")
-        return path.strip("/")
-    parsed = urllib.parse.urlparse(value)
-    if parsed.scheme:
-        return parsed.path.strip("/")
-    return value.strip("/")
-
-
-def pull_request_belongs_to_repository(url: str, repository: str) -> bool:
-    """Reject PR URLs that point at a different project (or are not PRs)."""
-    parsed = urllib.parse.urlparse(url)
-    if parsed.scheme not in ("http", "https") or parsed.netloc.lower() != "github.com":
-        return False
-    path = parsed.path.strip("/").split("/")
-    if len(path) < 4 or path[0:2] != repository_slug(repository).split("/"):
-        return False
-    return path[2] in ("pull", "pulls") and path[3].isdigit()
-
-
-def load_report(repository_path: Path, relative_path: str = REPORT_RELATIVE_PATH) -> dict[str, Any]:
-    report_path = repository_path / relative_path
-    if not report_path.is_file():
         raise ReportError(
-            f"The agent did not create {relative_path} in the repository working copy"
+            "The final message has no valid OUTCOME line (expected one of "
+            f"{', '.join(sorted(ACCEPTED_OUTCOMES))})"
         )
-    try:
-        data = json.loads(report_path.read_text(encoding="utf-8"))
-    except (OSError, json.JSONDecodeError) as exc:
-        raise ReportError(f"The result report is not valid JSON: {type(exc).__name__}") from exc
-    return validate_report(data)
+    next_task = found.get("NEXT_TASK", "").strip()
+    if outcome == "progress" and not next_task:
+        raise ReportError("An OUTCOME of progress must name the NEXT_TASK")
+    pr_url = found.get("PR", "").strip()
+    if pr_url.lower() in {"none", "-", "n/a", "no"}:
+        pr_url = ""
+    return AgentReport(
+        outcome=outcome,
+        next_task=next_task,
+        summary=found.get("SUMMARY", "").strip(),
+        pr_url=pr_url,
+    )
 
 
 # --------------------------------------------------------------------------- #
-# Git evidence
+# Durable controller state
 # --------------------------------------------------------------------------- #
 
+STATE_FILE = "controller-state.json"
+STATE_REPO_DIR = "/tmp/ssp-state-repo"
+DEV_REPO_DIR = "/workspace/project/sheet-set-pro"
 
-def git(repository_path: Path, *arguments: str, timeout: int = 120) -> str:
-    result = subprocess.run(
-        ["git", "-C", str(repository_path), *arguments],
-        capture_output=True,
-        text=True,
-        timeout=timeout,
-    )
-    if result.returncode != 0:
-        message = redact((result.stderr or result.stdout).strip())[:300]
-        raise ControllerError(
-            f"git {' '.join(arguments)} failed in {repository_path.name}: {message}"
-        )
-    return result.stdout.strip()
-
-
-def commit_set(repository_path: Path, *arguments: str) -> frozenset[str]:
-    output = git(repository_path, "rev-list", *arguments)
-    return frozenset(line for line in output.splitlines() if line.strip())
-
-
-def remote_commit_set(repository_path: Path) -> frozenset[str]:
-    """Commits reachable from a remote-tracking ref, i.e. actually pushed."""
-    try:
-        return commit_set(repository_path, "--remotes")
-    except ControllerError as exc:
-        LOG.warning("Cannot list remote-tracking commits: %s", exc)
-        return frozenset()
-
-
-def report_is_tracked(repository_path: Path, relative_path: str = REPORT_RELATIVE_PATH) -> bool:
-    result = subprocess.run(
-        ["git", "-C", str(repository_path), "ls-files", "--error-unmatch", relative_path],
-        capture_output=True,
-        text=True,
-    )
-    return result.returncode == 0
-
-
-@dataclass(frozen=True)
-class Progress:
-    new_commits: frozenset[str] = frozenset()
-    pushed_commits: frozenset[str] = frozenset()
-    report_committed: bool = False
-
-    @property
-    def has_pushed_commit(self) -> bool:
-        return bool(self.new_commits & self.pushed_commits)
-
-
-@dataclass(frozen=True)
-class Decision:
-    action: str  # "continue" | "stop"
-    reason: str
-
-
-def verify_progress(
-    repository_path: Path,
-    commits_before: frozenset[str],
-    report: Mapping[str, Any],
-    repository: str,
-) -> Progress:
-    """Collect the evidence a progress claim needs, without trusting the agent."""
-    commits_after = commit_set(repository_path, "--all")
-    progress = Progress(
-        new_commits=commits_after - commits_before,
-        pushed_commits=remote_commit_set(repository_path),
-        report_committed=report_is_tracked(repository_path),
-    )
-    LOG.info(
-        "Verification: %s new commit(s), %s reachable from a remote ref",
-        len(progress.new_commits),
-        len(progress.new_commits & progress.pushed_commits),
-    )
-    if report["outcome"] != "progress":
-        return progress
-
-    if not progress.new_commits:
-        raise ProgressError("The agent reported progress but created no commits")
-    if not progress.has_pushed_commit:
-        raise ProgressError(
-            "The agent reported progress but no new commit is reachable from a remote ref; "
-            "the branch was not pushed"
-        )
-    if progress.report_committed:
-        raise ProgressError(f"{REPORT_RELATIVE_PATH} was committed; the report must stay untracked")
-    if not report["pull_requests"]:
-        raise ProgressError("The agent reported progress but supplied no pull request")
-    foreign = [
-        url
-        for url in report["pull_requests"]
-        if not pull_request_belongs_to_repository(url, repository)
-    ]
-    if foreign:
-        raise ProgressError(
-            "The agent reported a pull request that does not belong to this repository: "
-            + ", ".join(foreign[:3])
-        )
-    return progress
-
-
-def decide(report: Mapping[str, Any], progress: Progress) -> Decision:
-    outcome = report["outcome"]
-    if outcome == "complete":
-        return Decision("stop", "complete")
-    if outcome == "blocked":
-        return Decision("stop", "blocked")
-    if outcome != "progress":
-        raise ControllerError(f"Unexpected outcome: {outcome!r}")
-    if not report["next_task"].strip():
-        raise ProgressError("A progress report must name the next task")
-    if not progress.has_pushed_commit:
-        raise ProgressError("Progress requires a pushed commit")
-    return Decision("continue", report["next_task"])
+SEED_TASK = (
+    "Read the repository documentation and current implementation, then complete the "
+    "highest-priority unfinished piece of the measurement -> validation -> layout "
+    "workflow. Keep the change small, tested and consistent with SSP-01 v1.2, and name "
+    "the next task in your report."
+)
 
 
 # --------------------------------------------------------------------------- #
-# Agent session
+# SDK runtime
 # --------------------------------------------------------------------------- #
+
+
+# --------------------------------------------------------------------------- #
+# Sandbox access
+# --------------------------------------------------------------------------- #
+
+
+# --------------------------------------------------------------------------- #
+# Workspaces: one per run, plus the persistent development workspace
+# --------------------------------------------------------------------------- #
+
+
+# --------------------------------------------------------------------------- #
+# Conversation: one identity, resumed every run
+# --------------------------------------------------------------------------- #
+
+
+def execution_status(conversation: Any) -> str:
+    """The server's execution status, as an upper-case string."""
+    state = getattr(conversation, "state", None)
+    status = getattr(state, "execution_status", None)
+    return str(getattr(status, "value", status) or "").upper()
+
+
+def final_agent_text(events: Sequence[Any]) -> str:
+    """Text of the agent's most recent message.
+
+    Only ``MessageEvent``s from the agent count. Tool output and the user prompt
+    also carry text, and a trailer copied from the prompt must never be read
+    back as if the agent had produced it.
+    """
+    for event in reversed(list(events)):
+        if str(getattr(event, "source", "")) != "agent":
+            continue
+        message = getattr(event, "llm_message", None)
+        content = getattr(message, "content", None) or []
+        parts = [str(getattr(part, "text", "") or "") for part in content]
+        text = "\n".join(part for part in parts if part).strip()
+        if text:
+            return text
+    raise ReportError("The conversation has no agent message to verify")
+
+
+# --------------------------------------------------------------------------- #
+# Durable controller state
+# --------------------------------------------------------------------------- #
+
+STATE_FILE = "controller-state.json"
+STATE_REPO_DIR = "/tmp/ssp-state-repo"
+DEV_REPO_DIR = "/workspace/project/sheet-set-pro"
+
+SEED_TASK = (
+    "Read the repository documentation and current implementation, then complete the "
+    "highest-priority unfinished piece of the measurement -> validation -> layout "
+    "workflow. Keep the change small, tested and consistent with SSP-01 v1.2, and name "
+    "the next task in your report."
+)
+
+
+def _iso_in(seconds: float) -> str:
+    return time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(time.time() + seconds))
+
+
+def _optional_str(value: Any) -> str | None:
+    text = str(value).strip() if value is not None else ""
+    return text or None
 
 
 @dataclass
-class SessionResult:
-    report: dict[str, Any]
-    commits_before: frozenset[str] = frozenset()
-    progress: Progress = field(default_factory=Progress)
+class ControllerState:
+    """Everything that must survive between runs.
+
+    Stored on its own orphan branch in the repository so it outlives both this
+    run's sandbox and the persistent development sandbox.
+    """
+
+    sandbox_id: str | None = None
     conversation_id: str | None = None
-    cost: float | None = None
-    repository_path: Path | None = None
+    repo_path: str = ""
+    branch: str = DEFAULT_DEVELOPMENT_BRANCH
+    next_task: str = SEED_TASK
+    last_run_id: str = ""
+    last_outcome: str = ""
+    consecutive_failures: int = 0
+    lease_run_id: str = ""
+    lease_expires_at: str = ""
+    runs: list[dict[str, Any]] = field(default_factory=list)
+    schema: int = 1
+
+    @classmethod
+    def from_json(cls, data: Any) -> "ControllerState":
+        if not isinstance(data, dict):
+            raise ControllerError("The stored controller state is not a JSON object")
+        state = cls()
+        state.sandbox_id = _optional_str(data.get("sandbox_id"))
+        state.conversation_id = _optional_str(data.get("conversation_id"))
+        state.repo_path = str(data.get("repo_path") or "")
+        state.branch = str(data.get("branch") or DEFAULT_DEVELOPMENT_BRANCH)
+        state.next_task = str(data.get("next_task") or SEED_TASK)
+        state.last_run_id = str(data.get("last_run_id") or "")
+        state.last_outcome = str(data.get("last_outcome") or "")
+        try:
+            state.consecutive_failures = int(data.get("consecutive_failures") or 0)
+        except (TypeError, ValueError):
+            state.consecutive_failures = 0
+        state.lease_run_id = str(data.get("lease_run_id") or "")
+        state.lease_expires_at = str(data.get("lease_expires_at") or "")
+        runs = data.get("runs")
+        state.runs = (
+            [item for item in runs if isinstance(item, dict)][-20:]
+            if isinstance(runs, list)
+            else []
+        )
+        return state
+
+    def to_json(self) -> dict[str, Any]:
+        return {
+            "schema": self.schema,
+            "sandbox_id": self.sandbox_id,
+            "conversation_id": self.conversation_id,
+            "repo_path": self.repo_path,
+            "branch": self.branch,
+            "next_task": self.next_task,
+            "last_run_id": self.last_run_id,
+            "last_outcome": self.last_outcome,
+            "consecutive_failures": self.consecutive_failures,
+            "lease_run_id": self.lease_run_id,
+            "lease_expires_at": self.lease_expires_at,
+            "runs": self.runs,
+            "updated_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+        }
+
+    def lease_is_live(self, now: float | None = None) -> bool:
+        """True while a lease is unexpired, so a second run must stand down."""
+        if not self.lease_run_id or not self.lease_expires_at:
+            return False
+        now = time.time() if now is None else now
+        try:
+            expires = calendar.timegm(
+                time.strptime(self.lease_expires_at, "%Y-%m-%dT%H:%M:%SZ")
+            )
+        except ValueError:
+            return False
+        return expires > now
+
+    def take_lease(self, run_id: str, seconds: float) -> None:
+        self.lease_run_id = run_id
+        self.lease_expires_at = _iso_in(seconds)
+
+    def release_lease(self) -> None:
+        self.lease_run_id = ""
+        self.lease_expires_at = ""
+
+    def record(self, entry: Mapping[str, Any]) -> None:
+        self.runs.append(dict(entry))
+        self.runs = self.runs[-20:]
+
+
+# --------------------------------------------------------------------------- #
+# SDK runtime
+# --------------------------------------------------------------------------- #
 
 
 def plugin_root() -> Path:
@@ -772,208 +796,368 @@ def ensure_sdk_runtime() -> None:
     )
 
 
-def build_agent_prompt(settings: Settings, repository_path: Path, report_path: Path) -> str:
-    repository = settings.repository
-    return f"""
-You are the autonomous development agent for Sheet Set Pro (Mitchell's Metal
-Roofing, Bendigo VIC). You are working on ONE coherent development task in this
-run.
+# --------------------------------------------------------------------------- #
+# Sandbox access
+# --------------------------------------------------------------------------- #
 
-REPOSITORY: {repository}
-BRANCH CLONED BY THE CONTROLLER: {settings.branch}
-YOUR WORKING COPY: {repository_path}
-RESULT REPORT TO WRITE (untracked, never commit it): {report_path}
 
-The working copy is already cloned and authenticated for this run. Work in it.
-There are already several open, unmerged pull requests in a stack (supplier
-output, offline-first, aerial capture, roof outline, catalogue verification,
-roof calculation). Read them before choosing work: extend the right branch or
-open a new small branch off {settings.branch} instead of duplicating or
-conflicting with unmerged work.
+@dataclass(frozen=True)
+class CommandResult:
+    exit_code: int
+    stdout: str
+    stderr: str
 
-FIRST: INVESTIGATE, THEN IMPLEMENT.
-1. Read the approved architecture and delivery notes in the repository.
-2. Inspect what genuinely works: application code, tests, CI status; not screens.
-3. Inspect open, merged and draft pull requests, branches and recent commits.
-4. Identify unfinished work, known defects and the highest-value next task.
-5. Implement that task. Prefer working functionality over placeholders.
 
-NON-NEGOTIABLE PROJECT RULES
-- Preserve the approved architecture and business rules.
-- AI proposes; spatial systems measure; deterministic engines calculate;
-  the operator validates. AI may never approve manufacturing-critical
-  measurements on its own.
-- Preserve provenance, evidence, uncertainty, revisions, validation and
-  approval history. Never overwrite issued documents or historical results.
-- Integer millimetres and integer cents for critical calculations.
-- Never use Web Mercator as an authoritative measurement CRS.
-- Preserve offline-first behaviour and safe synchronisation.
-- Never invent manufacturer specifications, product rules, supplier details or
-  accuracy claims. Missing rules produce unverified output, not guesses.
-- Never bypass RELEASED and validation gates.
-- Out of scope: Xero, MYOB or any accounting integration; general ledger;
-  supplier integrations, portal, management or onboarding; customer portal;
-  payroll; employee management; inventory; scheduling; CRM; multi-tenancy.
-  Existing supplier order export is frozen.
-- No unapproved paid services, public deployments, hosted migrations or
-  manufacturing releases. Do not change repository visibility or permissions.
-- Do not merge pull requests. Do not create or modify OpenHands automations.
+class Sandbox:
+    """Command execution inside one SDK workspace."""
 
-QUALITY BAR
-- Choose one task that can be finished and verified in this run.
-- Reuse existing patterns; make targeted changes, not rewrites.
-- Add or update tests for behaviour you change.
-- Run the relevant checks and report the actual results: unit tests, typecheck,
-  production build and the database suite where they apply.
-- Do not weaken validation, delete tests, or disable CI to make things pass.
-- Do not leave uncommitted or half-finished work.
-- Never commit credentials, tokens, generated build output or the result report.
+    def __init__(self, workspace: Any) -> None:
+        self.workspace = workspace
 
-GIT AND PULL REQUESTS
-- Do not commit to main. Use a working branch named openhands/<short-topic>.
-- Commit meaningful changes with clear messages, push the branch, then create a
-  pull request or update the relevant existing one. Do not merge it.
-- The push must succeed: the controller verifies the new commit is reachable
-  from a remote ref. If GitHub credentials are unavailable, report blocked.
-- Include what changed, what you tested and what remains limited.
+    def run(self, command: str, timeout: int = 300) -> CommandResult:
+        result = self.workspace.execute_command(command, timeout=timeout)
+        return CommandResult(
+            exit_code=int(getattr(result, "exit_code", 1) or 0),
+            stdout=str(getattr(result, "stdout", "") or ""),
+            stderr=str(getattr(result, "stderr", "") or ""),
+        )
 
-STOP AND REPORT blocked WHEN
-- Credentials or permissions needed for the chosen task are unavailable.
-- A decision needs the owner's approval (architecture, business rule, paid
-  service, hosted migration, public deployment, manufacturing release).
-- Safe progress is impossible, or you cannot verify your own result.
+    def check(self, command: str, timeout: int = 300) -> str:
+        result = self.run(command, timeout=timeout)
+        if result.exit_code != 0:
+            detail = (result.stderr or result.stdout).strip().splitlines()
+            raise ControllerError(
+                f"Sandbox command failed ({result.exit_code}): "
+                f"{detail[-1] if detail else command[:120]}"
+            )
+        return result.stdout
 
-REPORT complete ONLY when the whole approved scope is implemented and verified.
-Finishing one feature is progress, not completion.
+    def git(self, repo: str, *arguments: str, timeout: int = 300) -> str:
+        command = " ".join(
+            ["git", "-C", shlex.quote(repo), *(shlex.quote(str(a)) for a in arguments)]
+        )
+        return self.check(command, timeout=timeout)
 
-REQUIRED RESULT REPORT
-Before you finish, write this file (valid JSON, this exact shape):
 
-{{
-  "outcome": "progress",
-  "summary": "What was actually completed.",
-  "next_task": "The next specific task, or an empty string if not applicable.",
-  "evidence": [
-    "Commands actually run and their results.",
-    "Commit hashes and verifiable implementation evidence."
-  ],
-  "pull_requests": ["https://github.com/maddy0508/sheet-set-pro/pull/N"],
-  "blockers": []
-}}
+def github_token(workspace: Any) -> str | None:
+    """The provider token the sandbox's agent server holds, if any.
 
-outcome is one of progress, blocked, complete. For progress: real commits, a
-pushed branch, a pull request URL for {repository}, and a next_task. For
-blocked: explain the blocker in blockers. For complete: cite the evidence.
-Do not commit the report. Do not claim progress without evidence.
+    ``clone_repos`` uses the same private accessor internally; the controller
+    needs the value itself because it clones inside the sandbox rather than in
+    its own process.
+    """
+    getter = getattr(workspace, "_get_secret_value", None)
+    if not callable(getter):
+        return None
+    try:
+        token = getter("github_token")
+    except Exception as exc:  # noqa: BLE001 - no token is a valid state
+        LOG.warning("Could not read the git token: %s", type(exc).__name__)
+        return None
+    return str(token) if token else None
+
+
+def authenticated_url(settings: "Settings", token: str | None) -> str:
+    """A clone URL that can push. The token is never logged."""
+    base = settings.repository
+    if not token or not base.startswith("https://"):
+        return base
+    prefix = "https://"
+    return f"{prefix}x-access-token:{token}@{base[len(prefix):]}"
+
+
+def clone_repository(
+    sandbox: Sandbox,
+    settings: "Settings",
+    token: str | None,
+    path: str,
+    *,
+    branch: str | None = None,
+) -> str:
+    """Clone inside the sandbox. ``clone_repos`` clones in the caller's process."""
+    checkout = branch or settings.branch
+    script = (
+        f"rm -rf {shlex.quote(path)} && "
+        f"git clone --quiet --branch {shlex.quote(checkout)} "
+        f"{shlex.quote(authenticated_url(settings, token))} {shlex.quote(path)}"
+    )
+    result = sandbox.run(script, timeout=600)
+    if result.exit_code != 0:
+        detail = (result.stderr or result.stdout).strip().splitlines()
+        raise ControllerError(
+            f"Cloning {repository_slug(settings.repository)} into {path} failed: "
+            f"{redact(detail[-1], [token] if token else []) if detail else 'no output'}"
+        )
+    LOG.info("Cloned %s into %s.", repository_slug(settings.repository), path)
+    return path
+
+
+def prepare_state_repository(
+    sandbox: Sandbox, settings: "Settings", token: str | None
+) -> str:
+    """A clone used only to read and publish the durable state branch."""
+    return clone_repository(sandbox, settings, token, STATE_REPO_DIR)
+
+
+def read_state(sandbox: Sandbox, repository_path: str, settings: "Settings") -> ControllerState:
+    """Load the durable state from its branch; fresh state when it is absent."""
+    fetched = sandbox.run(
+        f"cd {shlex.quote(repository_path)} && "
+        f"git fetch --quiet --force origin {shlex.quote(settings.state_branch)} && "
+        f"git show FETCH_HEAD:{STATE_FILE}",
+        timeout=180,
+    )
+    if fetched.exit_code != 0:
+        LOG.info(
+            "No %s branch yet; starting with fresh controller state.",
+            settings.state_branch,
+        )
+        return ControllerState()
+
+    try:
+        data = json.loads(fetched.stdout)
+    except json.JSONDecodeError as exc:
+        raise ControllerError(
+            f"The stored controller state is not valid JSON: {exc}"
+        ) from None
+    return ControllerState.from_json(data)
+
+
+def publish_state(
+    sandbox: Sandbox, repository_path: str, settings: "Settings", state: ControllerState
+) -> None:
+    """Commit the state to its own branch, without touching the working tree."""
+    payload = base64.b64encode(
+        json.dumps(state.to_json(), indent=2, sort_keys=True).encode("utf-8")
+    ).decode("ascii")
+    message = f"controller state: run {state.last_run_id} {state.last_outcome}"
+    script = f"""set -e
+cd {shlex.quote(repository_path)}
+git fetch --quiet --force origin {shlex.quote(settings.state_branch)} || true
+BASE=$(git rev-parse --verify -q FETCH_HEAD || true)
+printf '%s' '{payload}' | base64 -d > /tmp/ssp-state.json
+BLOB=$(git hash-object -w /tmp/ssp-state.json)
+INDEX=/tmp/ssp-state-index
+rm -f "$INDEX"
+if [ -n "$BASE" ]; then GIT_INDEX_FILE="$INDEX" git read-tree "$BASE"; else GIT_INDEX_FILE="$INDEX" git read-tree --empty; fi
+GIT_INDEX_FILE="$INDEX" git update-index --add --cacheinfo 100644,"$BLOB",{STATE_FILE}
+TREE=$(GIT_INDEX_FILE="$INDEX" git write-tree)
+IDENTITY="-c user.name=openhands -c user.email=openhands@all-hands.dev"
+if [ -n "$BASE" ]; then
+  COMMIT=$(git $IDENTITY commit-tree "$TREE" -p "$BASE" -m {shlex.quote(message)})
+else
+  COMMIT=$(git $IDENTITY commit-tree "$TREE" -m {shlex.quote(message)})
+fi
+git push --quiet origin "$COMMIT:refs/heads/{settings.state_branch}"
+rm -f "$INDEX" /tmp/ssp-state.json
 """
+    sandbox.check(script, timeout=300)
+    LOG.info("Controller state published to %s.", settings.state_branch)
 
 
-def _open_workspace(settings: Settings, env: Mapping[str, str]) -> Any:
-    from openhands.workspace import OpenHandsCloudWorkspace
+# --------------------------------------------------------------------------- #
+# Workspaces: one per run, plus the persistent development workspace
+# --------------------------------------------------------------------------- #
 
-    cloud_api_url = first_non_empty(
+
+def _cloud_api_url(env: Mapping[str, str]) -> str:
+    return first_non_empty(
         env.get("OPENHANDS_CLOUD_API_URL"),
         env.get("OPENHANDS_HOST"),
         DEFAULT_HOST,
     )
+
+
+def open_run_workspace(settings: "Settings", env: Mapping[str, str]) -> Any:
+    """The sandbox this run's script executes in (torn down when the run ends)."""
+    from openhands.workspace import OpenHandsCloudWorkspace
+
     return OpenHandsCloudWorkspace(
         local_agent_server_mode=True,
-        cloud_api_url=cloud_api_url,
+        cloud_api_url=_cloud_api_url(env),
         cloud_api_key=settings.api_key,
         keep_alive=True,
     )
 
 
-def run_development_session(
-    settings: Settings, env: Mapping[str, str] | None = None
-) -> SessionResult:
-    """Start one AI development conversation and collect its verified evidence."""
-    env = os.environ if env is None else env
+def open_development_workspace(
+    settings: "Settings", env: Mapping[str, str], state: ControllerState
+) -> Any:
+    """The persistent sandbox the development conversation lives in.
 
-    ensure_sdk_runtime()
+    Created on the first run, resumed by id afterwards. ``keep_alive`` stops the
+    SDK deleting it when the context exits.
+    """
+    from openhands.workspace import OpenHandsCloudWorkspace
 
-    # Imported lazily so the controller's pure logic is testable without the SDK.
-    from openhands.sdk import Conversation
-    from openhands.sdk.automation import automation_conversation_kwargs
-    from openhands.tools.preset.default import get_default_agent
+    kwargs: dict[str, Any] = {
+        "cloud_api_url": _cloud_api_url(env),
+        "cloud_api_key": settings.api_key,
+        "keep_alive": True,
+    }
+    if state.sandbox_id:
+        kwargs["sandbox_id"] = state.sandbox_id
+    try:
+        return OpenHandsCloudWorkspace(**kwargs)
+    except Exception as exc:  # noqa: BLE001 - the sandbox may be gone
+        if state.sandbox_id:
+            raise ControllerError(
+                "The persistent development sandbox "
+                f"{state.sandbox_id} could not be resumed: {type(exc).__name__}: {exc}"
+            ) from None
+        raise ControllerError(
+            f"Could not create the development sandbox: {type(exc).__name__}: {exc}"
+        ) from None
 
-    workspace_ctx = _open_workspace(settings, env)
 
-    # The SDK posts its own callback on workspace exit, before verification.
-    # Hiding the URL from os.environ (which is what the SDK reads) makes the
-    # controller the single owner of that callback.
-    with hidden_env(("AUTOMATION_CALLBACK_URL",)):
-        with workspace_ctx as workspace:
-            clone = workspace.clone_repos([{"url": settings.repository, "ref": settings.branch}])
-            failed = list(getattr(clone, "failed_repos", []) or [])
-            if failed:
-                raise ControllerError(f"Cloning failed for: {', '.join(map(str, failed))}")
-            mappings = getattr(clone, "repo_mappings", {}) or {}
-            if not mappings:
-                raise ControllerError("Repository clone returned no mappings")
-            mapping = next(iter(mappings.values()))
-            repository_path = Path(mapping.local_path).resolve()
-            if not repository_path.is_dir():
-                raise ControllerError("The cloned repository path does not exist")
+def workspace_sandbox_id(workspace: Any) -> str | None:
+    """The sandbox id a workspace is actually attached to, new or resumed."""
+    for attribute in ("sandbox_id", "_sandbox_id"):
+        value = getattr(workspace, attribute, None)
+        if value:
+            return str(value)
+    return None
 
-            git(repository_path, "fetch", "--all", "--prune", "--quiet", timeout=180)
-            commits_before = commit_set(repository_path, "--all")
 
-            profile_name = first_non_empty(env.get("AUTOMATION_LLM_PROFILE_NAME")) or None
-            llm = workspace.get_llm(profile_name=profile_name)
-            agent = get_default_agent(llm=llm, cli_mode=True)
-            conversation = Conversation(
-                agent=agent,
-                workspace=workspace,
-                **automation_conversation_kwargs(),
-            )
+def ensure_repository(
+    sandbox: Sandbox,
+    settings: "Settings",
+    state: ControllerState,
+    token: str | None,
+) -> str:
+    """Return the repository path, cloning once when it is not there yet."""
+    path = state.repo_path or DEV_REPO_DIR
+    if sandbox.run(f"test -d {shlex.quote(path)}/.git", timeout=60).exit_code == 0:
+        LOG.info("Reusing the existing working copy at %s.", path)
+    else:
+        clone_repository(sandbox, settings, token, path)
 
-            conversation_id: str | None = None
-            cost: float | None = None
-            try:
-                conversation.send_message(
-                    build_agent_prompt(
-                        settings,
-                        repository_path,
-                        repository_path / REPORT_RELATIVE_PATH,
-                    )
-                )
-                conversation.run()
-                conversation.refresh_from_server()
-                status = conversation.execution_status
-                status_name = str(getattr(status, "value", status)).upper()
-                conversation_id = str(conversation.id)
-                cost = _conversation_cost(conversation)
-                if status_name != "FINISHED":
-                    raise ControllerError(
-                        f"The agent conversation did not finish cleanly (status: {status_name})"
-                    )
-            finally:
-                try:
-                    conversation.close()
-                except Exception as exc:  # closing must not mask the real error
-                    LOG.warning("conversation.close() failed: %s", type(exc).__name__)
-
-            # Re-fetch so a commit pushed moments before the agent finished is
-            # visible as a remote-tracking ref, then verify the claim.
-            try:
-                git(repository_path, "fetch", "--all", "--prune", "--quiet", timeout=180)
-            except ControllerError as exc:
-                LOG.warning("Post-run fetch failed: %s", exc)
-
-            report = load_report(repository_path)
-            progress = verify_progress(
-                repository_path, commits_before, report, settings.repository
-            )
-
-    return SessionResult(
-        report=report,
-        commits_before=commits_before,
-        progress=progress,
-        conversation_id=conversation_id,
-        cost=cost,
-        repository_path=repository_path,
+    branch = state.branch or DEFAULT_DEVELOPMENT_BRANCH
+    sandbox.run(
+        f"cd {shlex.quote(path)} && "
+        f"git checkout -q -B {shlex.quote(branch)} --track "
+        f"origin/{shlex.quote(branch)} 2>/dev/null || "
+        f"git checkout -q -B {shlex.quote(branch)}",
+        timeout=120,
     )
+    sandbox.run(
+        f"git -C {shlex.quote(path)} config user.name openhands && "
+        f"git -C {shlex.quote(path)} config user.email openhands@all-hands.dev",
+        timeout=60,
+    )
+    return path
+
+
+def repository_slug(repository: str) -> str:
+    text = repository.strip().rstrip("/")
+    if text.endswith(".git"):
+        text = text[: -len(".git")]
+    if "://" in text:
+        text = text.split("://", 1)[1]
+    if text.startswith("git@"):
+        text = text[len("git@") :].replace(":", "/", 1)
+    parts = [part for part in text.split("/") if part]
+    return "/".join(parts[-2:]).lower()
+
+
+def pull_request_belongs_to_repository(url: str, repository: str) -> bool:
+    if not url.startswith("https://"):
+        return False
+    slug = repository_slug(repository)
+    lowered = url.lower()
+    return f"github.com/{slug}/pull/" in lowered or f"github.com/{slug}/pulls/" in lowered
+
+
+def verify_repository(
+    sandbox: Sandbox, repository_path: str, settings: "Settings"
+) -> dict[str, str]:
+    """Prove the sandbox holds the expected repository before the agent runs."""
+    remote = sandbox.git(repository_path, "remote", "get-url", "origin").strip()
+    if repository_slug(remote) != repository_slug(settings.repository):
+        raise ControllerError(
+            f"The working copy's origin is {repository_slug(remote)}, not "
+            f"{repository_slug(settings.repository)}"
+        )
+    return {
+        "toplevel": sandbox.git(repository_path, "rev-parse", "--show-toplevel").strip(),
+        "remote": remote,
+        "branch": sandbox.git(repository_path, "rev-parse", "--abbrev-ref", "HEAD").strip(),
+        "dirty": sandbox.git(repository_path, "status", "--porcelain").strip(),
+        "head": sandbox.git(repository_path, "rev-parse", "HEAD").strip(),
+    }
+
+
+# --------------------------------------------------------------------------- #
+# Conversation: one identity, resumed every run
+# --------------------------------------------------------------------------- #
+
+
+def build_agent_prompt(
+    settings: "Settings", state: ControllerState, repository_path: str
+) -> str:
+    return f"""You are the Sheet Set Pro development agent for Mitchell's Metal Roofing (Bendigo, VIC).
+
+This is a continuing conversation. Earlier turns hold decisions, findings and unfinished work: read them before you start, and do not repeat work that is already done.
+
+Repository: {settings.repository}
+Working copy: {repository_path}
+Work on branch: {state.branch}
+
+The product: an offline-first roofing measurement, layout, estimating and job-management application (React, TypeScript, Vite, Capacitor, Supabase/PostGIS, MapLibre, Three.js, and Python/FastAPI for AI services). The spine is Customer -> Job -> Roof -> Measurement -> Validation -> Layout -> Materials -> Estimate -> Quote -> Invoice -> Payment.
+
+Rules that are not negotiable:
+- AI proposes, spatial systems measure, deterministic engines calculate, the operator validates. Never let AI approve a manufacturing-critical measurement.
+- Preserve measurement provenance, uncertainty, revision history, operator approvals and manufacturing release gates. Integer millimetres and cents for critical arithmetic.
+- Out of scope, permanently: accounting integrations (Xero/MYOB), supplier integrations or portals, customer portals, payroll, paid services, public deployment.
+
+THIS RUN'S TASK
+{state.next_task}
+
+HOW TO WORK
+1. Inspect the code and documentation for this task before changing anything.
+2. Make the smallest coherent change that actually completes it. Keep the existing architecture.
+3. Add or update tests. Run what applies: `npm test`, `npx tsc --noEmit`, `npm run build`, `pytest`. Fix what your change breaks.
+4. Commit on `{state.branch}` with a clear message and push it to origin.
+5. Open or update a pull request for the branch. Never merge it: feature pull requests need the owner's review.
+6. Do not touch secrets, credentials, CI permissions, billing or deployment. No new paid services.
+7. Aim to finish within 15 minutes of work and commit early, so partial progress is durable.
+8. If the task cannot be completed safely, stop and report OUTCOME: blocked with the reason.
+
+How to fill in the four-line trailer that ends your final message:
+  progress = you advanced this task and the product still has work left.
+  blocked  = you need a decision from the owner before continuing.
+  complete = the ENTIRE remaining scope of the application is finished and
+             verified. Finishing the task you were given is progress, not complete.
+
+END YOUR FINAL MESSAGE WITH EXACTLY THESE FOUR LINES
+OUTCOME: progress|blocked|complete
+NEXT_TASK: <one sentence: the next concrete development task, or none if complete>
+SUMMARY: <one line: what you changed and verified>
+PR: <pull request URL, or none>
+"""
+
+
+@dataclass
+class SessionResult:
+    report: AgentReport
+    progress: "Progress"
+    conversation_id: str
+    cost: float | None
+    repository_path: str
+    sandbox_id: str | None = None
+    interrupted: bool = False
+
+
+@dataclass(frozen=True)
+class Progress:
+    new_commits: frozenset[str]
+    pushed_commits: frozenset[str]
+    head: str
+    dirty: bool
+
+    @property
+    def has_pushed_commit(self) -> bool:
+        return bool(self.pushed_commits)
 
 
 def _conversation_cost(conversation: Any) -> float | None:
@@ -981,8 +1165,171 @@ def _conversation_cost(conversation: Any) -> float | None:
         metrics = conversation.conversation_stats.get_combined_metrics()
         value = metrics.accumulated_cost
         return float(value) if value is not None else None
-    except Exception:
+    except Exception:  # noqa: BLE001 - cost is advisory
         return None
+
+
+def _commit_set(
+    sandbox: Sandbox, repository_path: str, *revision_arguments: str
+) -> frozenset[str]:
+    output = sandbox.git(repository_path, "rev-list", *revision_arguments, timeout=180)
+    return frozenset(line.strip() for line in output.splitlines() if line.strip())
+
+
+def verify_progress(
+    sandbox: Sandbox,
+    repository_path: str,
+    commits_before: frozenset[str],
+    report: AgentReport,
+    settings: "Settings",
+) -> Progress:
+    """Fetch, then check the agent's claim against what the remote actually has."""
+    try:
+        sandbox.git(repository_path, "fetch", "--all", "--prune", "--quiet", timeout=300)
+    except ControllerError as exc:
+        LOG.warning("Post-run fetch failed: %s", exc)
+
+    after = _commit_set(sandbox, repository_path, "--all")
+    remote = _commit_set(sandbox, repository_path, "--remotes")
+    new_commits = after - commits_before
+    pushed = new_commits & remote
+    head = sandbox.git(repository_path, "rev-parse", "HEAD").strip()
+    dirty = bool(sandbox.git(repository_path, "status", "--porcelain").strip())
+
+    if report.outcome == "progress" and not pushed:
+        raise ProgressError(
+            "The agent reported progress but no new commit is reachable from a "
+            "remote-tracking ref, so nothing was pushed."
+        )
+    if report.pr_url and not pull_request_belongs_to_repository(
+        report.pr_url, settings.repository
+    ):
+        raise ReportError(
+            f"The reported pull request {report.pr_url} does not belong to "
+            f"{repository_slug(settings.repository)}"
+        )
+    return Progress(new_commits=new_commits, pushed_commits=pushed, head=head, dirty=dirty)
+
+
+def run_development_session(
+    settings: "Settings",
+    env: Mapping[str, str],
+    *,
+    state: ControllerState,
+    state_sink: Callable[[ControllerState], None] | None = None,
+) -> SessionResult:
+    """Resume the persistent sandbox and conversation, then run one turn."""
+    from openhands.sdk import Conversation, RemoteConversation
+    from openhands.sdk.automation import automation_conversation_kwargs
+    from openhands.tools.preset.default import get_default_agent
+
+    development = open_development_workspace(settings, env, state)
+    with development as workspace:
+        sandbox_id = workspace_sandbox_id(workspace)
+        if sandbox_id:
+            LOG.info("Development sandbox %s.", sandbox_id)
+        dev_sandbox = Sandbox(workspace)
+        repository_path = ensure_repository(
+            dev_sandbox, settings, state, github_token(workspace)
+        )
+        repository = verify_repository(dev_sandbox, repository_path, settings)
+        LOG.info(
+            "Repository %s on branch %s (%s), tree %s.",
+            repository_slug(repository["remote"]),
+            repository["branch"],
+            repository["head"][:8],
+            "dirty" if repository["dirty"] else "clean",
+        )
+
+        commits_before = _commit_set(dev_sandbox, repository_path, "--all")
+
+        token = github_token(workspace)
+        llm = workspace.get_llm()
+        agent = get_default_agent(llm=llm, cli_mode=True)
+
+        conversation_id = _optional_str(state.conversation_id)
+        if conversation_id:
+            try:
+                conversation = RemoteConversation.attach(
+                    workspace, uuid.UUID(conversation_id)
+                )
+            except Exception as exc:  # noqa: BLE001 - never fall back silently
+                raise ControllerError(
+                    f"The persistent conversation {conversation_id} could not be "
+                    f"resumed on sandbox {state.sandbox_id}: "
+                    f"{type(exc).__name__}. Refusing to start a replacement."
+                ) from None
+            LOG.info("Resumed conversation %s.", conversation_id)
+        else:
+            conversation = Conversation(
+                agent=agent,
+                workspace=workspace,
+                delete_on_close=False,
+                **automation_conversation_kwargs(),
+            )
+            conversation_id = str(conversation.id)
+            LOG.info("Created the persistent conversation %s.", conversation_id)
+
+        state.sandbox_id = sandbox_id or state.sandbox_id
+        state.conversation_id = conversation_id
+        state.repo_path = repository_path
+        if state_sink is not None:
+            # Persist the pointers before the turn: a run that dies mid-turn must
+            # not lose the sandbox and conversation it was using.
+            state_sink(state)
+
+        if token:
+            try:
+                conversation.update_secrets({"GITHUB_TOKEN": token})
+            except Exception as exc:  # noqa: BLE001 - the remote already has it
+                LOG.warning("Could not inject the git token: %s", type(exc).__name__)
+
+        cost: float | None = None
+        interrupted = False
+        try:
+            conversation.send_message(
+                build_agent_prompt(settings, state, repository_path)
+            )
+            try:
+                conversation.run(
+                    blocking=True,
+                    poll_interval=5.0,
+                    timeout=float(settings.conversation_budget_seconds),
+                )
+            except Exception as exc:  # noqa: BLE001 - ERROR, STUCK and timeouts
+                interrupted = True
+                LOG.warning("The turn did not finish: %s", type(exc).__name__)
+                try:
+                    conversation.stop()
+                except Exception as stop_exc:  # noqa: BLE001
+                    LOG.warning("Stopping failed: %s", type(stop_exc).__name__)
+            status = execution_status(conversation)
+            if status in {"ERROR", "STUCK", "WAITING_FOR_CONFIRMATION"}:
+                interrupted = True
+            LOG.info("Conversation finished with status %s.", status or "unknown")
+            cost = _conversation_cost(conversation)
+            report = parse_agent_report(final_agent_text(conversation.state.events))
+        finally:
+            try:
+                conversation.close()
+            except Exception as exc:  # noqa: BLE001 - closing must not mask errors
+                LOG.warning("conversation.close() failed: %s", type(exc).__name__)
+
+        progress = verify_progress(
+            dev_sandbox, repository_path, commits_before, report, settings
+        )
+        if interrupted:
+            LOG.warning("The run was interrupted at its time budget.")
+
+    return SessionResult(
+        report=report,
+        progress=progress,
+        conversation_id=conversation_id,
+        cost=cost,
+        repository_path=repository_path,
+        sandbox_id=sandbox_id,
+        interrupted=interrupted,
+    )
 
 
 # --------------------------------------------------------------------------- #
@@ -990,19 +1337,30 @@ def _conversation_cost(conversation: Any) -> float | None:
 # --------------------------------------------------------------------------- #
 
 
-def _disable_quietly(client: ApiClient, automation_id: str) -> None:
-    try:
-        client.set_active(automation_id, active=False)
-        LOG.warning("Automation %s disabled; re-enable it after review.", automation_id)
-    except ControllerError as exc:
-        LOG.error("Could not disable the automation: %s", exc)
+@dataclass(frozen=True)
+class Decision:
+    action: str  # "dispatch" | "stop"
+    reason: str
+
+
+def decide(report: AgentReport, progress: Progress, interrupted: bool) -> Decision:
+    """Whether this run should hand over to another one."""
+    if report.outcome == "complete" and report.next_task:
+        LOG.info("Reported complete but named follow-up work; continuing.")
+    elif report.outcome in {"blocked", "complete"}:
+        return Decision("stop", f"the agent reported {report.outcome}")
+    if not progress.has_pushed_commit:
+        return Decision("stop", "no pushed commit to continue from")
+    if interrupted:
+        return Decision("dispatch", "the run hit its budget with pushed progress")
+    return Decision("dispatch", "verified pushed progress")
 
 
 def main(
     *,
     environ: Mapping[str, str] | None = None,
     transport: Transport | None = None,
-    session_runner: SessionRunner | None = None,
+    session_runner: Callable[..., SessionResult] | None = None,
 ) -> int:
     env = dict(os.environ if environ is None else environ)
     configure_logging(env)
@@ -1029,6 +1387,15 @@ def main(
         secrets=secrets,
     )
 
+    # Every SDK import below needs the run-local interpreter, so switch to it
+    # before anything else touches ``openhands``.
+    try:
+        ensure_sdk_runtime()
+    except ControllerError as exc:
+        LOG.error("Controller cannot start: %s", exc)
+        ledger.send(TERMINAL_FAILURE, error=str(exc))
+        return 1
+
     LOG.info(
         "Run %s of automation %s (repository %s, branch %s)",
         settings.run_id,
@@ -1037,38 +1404,99 @@ def main(
         settings.branch,
     )
 
+    state: ControllerState | None = None
+    sandbox: Sandbox | None = None
+    state_repo: str = ""
+    conversation_id: str | None = None
+    cost: float | None = None
+
     try:
         runs = client.list_runs(settings.automation_id)
         if another_run_is_active(runs, settings.run_id):
             LOG.warning("Another run of this automation is pending or running; skipping.")
-            ledger.send(TERMINAL_SUCCESS, error=None)
+            ledger.send(TERMINAL_SUCCESS)
             return 0
 
-        runner = session_runner or run_development_session
-        result = runner(settings, env)
-        decision = decide(result.report, result.progress)
-        LOG.info("Agent outcome: %s (%s)", result.report["outcome"], decision.reason)
+        # The SDK posts its own callback from workspace __exit__, before anything
+        # is verified. Hiding the URL leaves the controller the single owner.
+        with hidden_env(("AUTOMATION_CALLBACK_URL",)):
+            with open_run_workspace(settings, env) as run_workspace:
+                sandbox = Sandbox(run_workspace)
+                token = github_token(run_workspace)
+                state_repo = prepare_state_repository(sandbox, settings, token)
+                state = read_state(sandbox, state_repo, settings)
 
-        if decision.action == "stop":
-            _disable_quietly(client, settings.automation_id)
-            ledger.send(
-                TERMINAL_SUCCESS,
-                conversation_id=result.conversation_id,
-                cost=result.cost,
-            )
-            LOG.warning("Automation stopped intentionally: %s", decision.reason)
-            return 0
+                if state.lease_is_live() and state.lease_run_id != settings.run_id:
+                    LOG.warning(
+                        "Another run (%s) holds an unexpired lease until %s; skipping.",
+                        state.lease_run_id,
+                        state.lease_expires_at,
+                    )
+                    ledger.send(TERMINAL_SUCCESS)
+                    return 0
 
-        # Dispatch before reporting completion: a dispatched successor is the
-        # only thing that keeps the chain alive if the callback then fails.
-        client.dispatch(settings.automation_id)
-        ledger.send(
-            TERMINAL_SUCCESS,
-            conversation_id=result.conversation_id,
-            cost=result.cost,
-        )
-        LOG.info("Continuation scheduled. Next task: %s", result.report["next_task"])
-        return 0
+                state.take_lease(settings.run_id, settings.lease_seconds)
+                state.last_run_id = settings.run_id
+
+                runner = session_runner or run_development_session
+                result = runner(
+                    settings,
+                    env,
+                    state=state,
+                    state_sink=lambda current: publish_state(
+                        sandbox, state_repo, settings, current
+                    ),
+                )
+                conversation_id = result.conversation_id
+                cost = result.cost
+                decision = decide(result.report, result.progress, result.interrupted)
+                LOG.info(
+                    "Agent outcome: %s (%s)", result.report.outcome, decision.reason
+                )
+
+                state.conversation_id = result.conversation_id
+                state.sandbox_id = result.sandbox_id or state.sandbox_id
+                if result.report.next_task:
+                    state.next_task = result.report.next_task
+                state.last_outcome = result.report.outcome
+                state.consecutive_failures = 0
+                state.release_lease()
+                state.record(
+                    {
+                        "run_id": settings.run_id,
+                        "outcome": result.report.outcome,
+                        "summary": result.report.summary,
+                        "pr": result.report.pr_url,
+                        "conversation_id": result.conversation_id,
+                        "head": result.progress.head,
+                        "new_commits": len(result.progress.new_commits),
+                        "pushed_commits": len(result.progress.pushed_commits),
+                        "at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+                    }
+                )
+                publish_state(sandbox, state_repo, settings, state)
+
+                if decision.action == "stop":
+                    ledger.send(
+                        TERMINAL_SUCCESS,
+                        conversation_id=result.conversation_id,
+                        cost=result.cost,
+                    )
+                    LOG.warning("Stopping the loop: %s", decision.reason)
+                    return 0
+
+                # Dispatch before the callback: a dispatched successor is what
+                # keeps the chain alive if the callback then fails.
+                client.dispatch(settings.automation_id)
+                ledger.send(
+                    TERMINAL_SUCCESS,
+                    conversation_id=result.conversation_id,
+                    cost=result.cost,
+                )
+                LOG.info(
+                    "Continuation dispatched. Next task: %s", result.report.next_task
+                )
+                return 0
 
     except Exception as exc:  # noqa: BLE001 - the run must always end in a callback
         message = redact(f"{type(exc).__name__}: {exc}", secrets)
@@ -1077,8 +1505,31 @@ def main(
             message,
             redact(traceback.format_exc(), secrets),
         )
-        _disable_quietly(client, settings.automation_id)
-        ledger.send(TERMINAL_FAILURE, error=message)
+        if state is not None and sandbox is not None:
+            # Keep the sandbox and the conversation: only the lease is released,
+            # so the chain can be restarted without losing context.
+            state.consecutive_failures += 1
+            state.last_outcome = "failed"
+            state.release_lease()
+            state.record(
+                {
+                    "run_id": settings.run_id,
+                    "outcome": "failed",
+                    "error": message[:500],
+                    "conversation_id": state.conversation_id,
+                    "at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+                }
+            )
+            try:
+                publish_state(sandbox, state_repo, settings, state)
+            except Exception as publish_exc:  # noqa: BLE001
+                LOG.error("Could not publish state: %s", type(publish_exc).__name__)
+        ledger.send(
+            TERMINAL_FAILURE,
+            error=message,
+            conversation_id=conversation_id,
+            cost=cost,
+        )
         return 1
 
 

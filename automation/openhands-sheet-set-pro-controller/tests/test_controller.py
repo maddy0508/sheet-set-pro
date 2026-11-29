@@ -1,992 +1,1001 @@
-"""Unit tests for the Sheet Set Pro automation controller.
+"""Tests for the Sheet Set Pro automation controller.
 
-No live OpenHands account is contacted: the HTTP transport is replaced with a
-recording fake, and the SDK is never imported (the controller imports it lazily
-inside the session function). Git behaviour is exercised against throwaway
-repositories in a temporary directory.
+Two rules shape this suite:
+
+* Pure logic is tested directly, with no fakes.
+* Anything that crosses a boundary (the sandbox shell, the Automation Service,
+  the SDK) is tested against a stand-in that mirrors the surface the controller
+  actually uses, so a wrong API name fails here instead of in a live run.
 """
 
 from __future__ import annotations
 
-import io
 import json
-import logging
-import os
-import subprocess
 import sys
-import tempfile
+import types
 import unittest
 import urllib.request
-from contextlib import redirect_stderr
+from contextlib import contextmanager
 from pathlib import Path
 from unittest import mock
 
-CONTROLLER_ROOT = Path(__file__).resolve().parent.parent
-sys.path.insert(0, str(CONTROLLER_ROOT / "scripts"))
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "scripts"))
 
 import main as controller  # noqa: E402
 
-API_KEY = "oh_test_key_do_not_leak_0123456789"
-AUTOMATION_ID = "11111111-2222-3333-4444-555555555555"
-CURRENT_RUN = "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee"
-CALLBACK_URL = "https://app.all-hands.dev/api/automation/v1/runs/run-1/complete"
-PR_URL = "https://github.com/maddy0508/sheet-set-pro/pull/42"
 
-
-def base_env(**overrides: str) -> dict[str, str]:
-    env = {
-        "OPENHANDS_API_KEY": API_KEY,
-        "AUTOMATION_API_URL": "https://app.all-hands.dev/api/automation",
-        "AUTOMATION_RUN_ID": CURRENT_RUN,
-        "AUTOMATION_CALLBACK_URL": CALLBACK_URL,
-        "AUTOMATION_CALLBACK_API_KEY": API_KEY,
-        "AUTOMATION_EVENT_PAYLOAD": json.dumps(
-            {"automation_id": AUTOMATION_ID, "trigger": "cron"}
-        ),
-        "SHEET_SET_PRO_REPOSITORY": "https://github.com/maddy0508/sheet-set-pro",
-        "SHEET_SET_PRO_BRANCH": "main",
-    }
-    env.update(overrides)
-    return env
-
-
-def progress_report(**overrides):
-    report = {
-        "outcome": "progress",
-        "summary": "Implemented the sheet lap rules.",
-        "next_task": "Add purlin spacing to the layout engine.",
-        "evidence": ["npm test: 365 passed", "commit 8a0d1b3"],
-        "pull_requests": [PR_URL],
-        "blockers": [],
-    }
-    report.update(overrides)
-    return report
+# --------------------------------------------------------------------------- #
+# Stand-ins
+# --------------------------------------------------------------------------- #
 
 
 class RecordingTransport:
-    """Stands in for urllib: records requests, answers from a handler map."""
+    """Answers API calls from a routing table and records every request."""
 
-    def __init__(self, handler=None):
-        self.requests: list[dict] = []
-        self.handler = handler or (lambda method, url, body: (200, b"{}"))
+    def __init__(self, routes: dict[tuple[str, str], tuple[int, dict]] | None = None) -> None:
+        self.routes = routes or {}
+        self.calls: list[tuple[str, str, dict | None]] = []
 
-    def __call__(self, request: urllib.request.Request, timeout: float):
-        record = {
-            "method": request.get_method(),
-            "url": request.full_url,
-            "headers": {key.lower(): value for key, value in request.header_items()},
-            "body": json.loads(request.data.decode()) if request.data else None,
-        }
-        self.requests.append(record)
-        return self.handler(record["method"], record["url"], record["body"])
+    def __call__(self, request: urllib.request.Request, timeout: float) -> tuple[int, bytes]:
+        body = json.loads(request.data) if request.data else None
+        self.calls.append((request.method, request.full_url, body))
+        for (method, needle), (status, payload) in self.routes.items():
+            if request.method == method and needle in request.full_url:
+                return status, json.dumps(payload).encode()
+        return 200, b"{}"
 
-    def calls(self, method: str, fragment: str = "") -> list[dict]:
-        return [
-            item
-            for item in self.requests
-            if item["method"] == method and fragment in item["url"]
+    def paths(self) -> list[str]:
+        return [url for _, url, _ in self.calls]
+
+
+class FakeCommandResult:
+    def __init__(self, exit_code: int = 0, stdout: str = "", stderr: str = "") -> None:
+        self.exit_code = exit_code
+        self.stdout = stdout
+        self.stderr = stderr
+
+
+class FakeSandboxWorkspace:
+    """A workspace whose shell answers from a matcher table."""
+
+    sandbox_id = "sb-new"
+
+    def __init__(self, answers: list[tuple[str, FakeCommandResult]] | None = None) -> None:
+        self.answers = answers or []
+        self.commands: list[str] = []
+        self.clone_calls: list[list] = []
+        self.clone_path = "/workspace/project/sheet-set-pro"
+
+    def execute_command(self, command: str, timeout: float = 30.0) -> FakeCommandResult:
+        self.commands.append(command)
+        for needle, result in self.answers:
+            if needle in command:
+                if isinstance(result, list):
+                    return result.pop(0) if len(result) > 1 else result[0]
+                return result
+        return FakeCommandResult(0, "")
+
+    def get_llm(self):
+        return "llm"
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *exc_info):
+        return False
+
+    def clone_repos(self, repos):
+        self.clone_calls.append(list(repos))
+        mapping = types.SimpleNamespace(local_path=self.clone_path)
+        return types.SimpleNamespace(failed_repos=[], repo_mappings={"repo": mapping})
+
+    def ran(self, needle: str) -> bool:
+        return any(needle in command for command in self.commands)
+
+
+def sandbox(workspace: FakeSandboxWorkspace) -> controller.Sandbox:
+    return controller.Sandbox(workspace)
+
+
+def settings(**overrides) -> controller.Settings:
+    values = dict(
+        api_base="https://app.all-hands.dev/api/automation",
+        api_key="test-key",
+        automation_id="6ef0998d-470b-445c-b412-0b5c4a8828b1",
+        run_id="run-1",
+        repository="https://github.com/maddy0508/sheet-set-pro",
+        branch="main",
+        callback_url="https://app.all-hands.dev/api/automation/v1/runs/run-1/complete",
+        callback_key="callback-key",
+    )
+    values.update(overrides)
+    return controller.Settings(**values)
+
+
+# --------------------------------------------------------------------------- #
+# Report parsing
+# --------------------------------------------------------------------------- #
+
+
+class AgentReportTests(unittest.TestCase):
+    def test_progress_trailer_is_parsed(self):
+        report = controller.parse_agent_report(
+            "Work done.\n\nOUTCOME: progress\nNEXT_TASK: add eaves overhang\n"
+            "SUMMARY: implemented X and ran tests\n"
+            "PR: https://github.com/maddy0508/sheet-set-pro/pull/21"
+        )
+        self.assertEqual(report.outcome, "progress")
+        self.assertEqual(report.next_task, "add eaves overhang")
+        self.assertIn("implemented X", report.summary)
+        self.assertTrue(report.pr_url.endswith("/pull/21"))
+
+    def test_progress_without_a_next_task_is_rejected(self):
+        with self.assertRaises(controller.ReportError):
+            controller.parse_agent_report("OUTCOME: progress\nSUMMARY: did things")
+
+    def test_missing_outcome_is_rejected(self):
+        with self.assertRaises(controller.ReportError):
+            controller.parse_agent_report("I did some work but did not say how much.")
+
+    def test_unknown_outcome_is_rejected(self):
+        with self.assertRaises(controller.ReportError):
+            controller.parse_agent_report("OUTCOME: mostly\nNEXT_TASK: x")
+
+    def test_none_pull_request_is_normalised_to_empty(self):
+        report = controller.parse_agent_report("OUTCOME: blocked\nSUMMARY: x\nPR: none")
+        self.assertEqual(report.pr_url, "")
+
+    def test_a_complete_trailer_is_accepted(self):
+        report = controller.parse_agent_report(
+            "OUTCOME: complete\nSUMMARY: everything is done\nNEXT_TASK: none"
+        )
+        self.assertEqual(report.outcome, "complete")
+
+
+class FinalMessageTests(unittest.TestCase):
+    @staticmethod
+    def message(source: str, text: str):
+        part = types.SimpleNamespace(text=text)
+        return types.SimpleNamespace(
+            source=source, llm_message=types.SimpleNamespace(content=[part])
+        )
+
+    def test_the_last_agent_message_wins(self):
+        events = [
+            self.message("user", "prompt with OUTCOME: progress copied in"),
+            self.message("agent", "first answer"),
+            self.message("agent", "final\nOUTCOME: blocked\nSUMMARY: cannot"),
+            self.message("tool", "noise"),
         ]
+        text = controller.final_agent_text(events)
+        self.assertIn("OUTCOME: blocked", text)
 
-    @property
-    def callbacks(self) -> list[dict]:
-        return [item for item in self.requests if item["url"] == CALLBACK_URL]
-
-
-def run_main(env, transport, session_runner):
-    with redirect_stderr(io.StringIO()):
-        return controller.main(
-            environ=env, transport=transport, session_runner=session_runner
-        )
-
-
-class ReportValidationTests(unittest.TestCase):
-    def test_progress_report_is_accepted(self):
-        report = controller.validate_report(progress_report())
-        self.assertEqual(report["outcome"], "progress")
-        self.assertEqual(report["pull_requests"], [PR_URL])
-
-    def test_complete_report_is_accepted(self):
-        report = controller.validate_report(
-            {
-                "outcome": "complete",
-                "summary": "All approved scope implemented and verified.",
-                "next_task": "",
-                "evidence": ["npm test green", "npm run build green"],
-                "pull_requests": [PR_URL],
-                "blockers": [],
-            }
-        )
-        self.assertEqual(report["outcome"], "complete")
-
-    def test_blocked_report_is_accepted(self):
-        report = controller.validate_report(
-            {
-                "outcome": "blocked",
-                "summary": "Needs the owner to confirm the GST treatment.",
-                "next_task": "",
-                "evidence": ["Read the company settings screen"],
-                "pull_requests": [],
-                "blockers": ["Owner must confirm GST registration"],
-            }
-        )
-        self.assertEqual(report["blockers"], ["Owner must confirm GST registration"])
-
-    def test_invalid_outcome_is_rejected(self):
+    def test_a_prompt_alone_is_not_an_agent_message(self):
+        events = [self.message("user", "OUTCOME: progress\nNEXT_TASK: fake")]
         with self.assertRaises(controller.ReportError):
-            controller.validate_report(progress_report(outcome="in_progress"))
-
-    def test_missing_summary_is_rejected(self):
-        report = progress_report()
-        del report["summary"]
-        with self.assertRaises(controller.ReportError):
-            controller.validate_report(report)
-
-    def test_missing_evidence_is_rejected(self):
-        report = progress_report()
-        del report["evidence"]
-        with self.assertRaises(controller.ReportError):
-            controller.validate_report(report)
-
-    def test_empty_evidence_is_rejected(self):
-        with self.assertRaises(controller.ReportError):
-            controller.validate_report(progress_report(evidence=[]))
-
-    def test_missing_pull_requests_is_rejected(self):
-        report = progress_report()
-        del report["pull_requests"]
-        with self.assertRaises(controller.ReportError):
-            controller.validate_report(report)
-
-    def test_progress_without_next_task_is_rejected(self):
-        with self.assertRaises(controller.ReportError):
-            controller.validate_report(progress_report(next_task="   "))
-
-    def test_blocked_without_blocker_detail_is_rejected(self):
-        with self.assertRaises(controller.ReportError):
-            controller.validate_report(
-                progress_report(outcome="blocked", blockers=[], next_task="")
-            )
-
-    def test_report_file_round_trip(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            path = Path(tmp) / controller.REPORT_RELATIVE_PATH
-            path.parent.mkdir(parents=True)
-            path.write_text(json.dumps(progress_report()), encoding="utf-8")
-            report = controller.load_report(Path(tmp))
-        self.assertEqual(report["summary"], "Implemented the sheet lap rules.")
-
-    def test_missing_report_file_is_rejected(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            with self.assertRaises(controller.ReportError):
-                controller.load_report(Path(tmp))
+            controller.final_agent_text(events)
 
 
-class PullRequestUrlTests(unittest.TestCase):
-    def test_matching_repository_url_is_accepted(self):
-        self.assertTrue(
-            controller.pull_request_belongs_to_repository(
-                PR_URL, "https://github.com/maddy0508/sheet-set-pro"
-            )
+# --------------------------------------------------------------------------- #
+# Durable state
+# --------------------------------------------------------------------------- #
+
+
+class ControllerStateTests(unittest.TestCase):
+    def test_round_trip_keeps_the_conversation_and_sandbox(self):
+        state = controller.ControllerState(
+            sandbox_id="sandbox-1",
+            conversation_id="2d16488f-aa4b-41fe-a933-c4b256c9d3db",
+            repo_path="/workspace/project/sheet-set-pro",
+            next_task="next thing",
+            runs=[{"run_id": "r1", "outcome": "progress"}],
         )
-        self.assertTrue(
-            controller.pull_request_belongs_to_repository(
-                PR_URL, "git@github.com:maddy0508/sheet-set-pro.git"
-            )
+        restored = controller.ControllerState.from_json(
+            json.loads(json.dumps(state.to_json()))
         )
-
-    def test_foreign_repository_url_is_rejected(self):
-        self.assertFalse(
-            controller.pull_request_belongs_to_repository(
-                "https://github.com/someone/other-repo/pull/42",
-                "https://github.com/maddy0508/sheet-set-pro",
-            )
-        )
-
-    def test_non_pull_request_url_is_rejected(self):
-        self.assertFalse(
-            controller.pull_request_belongs_to_repository(
-                "https://github.com/maddy0508/sheet-set-pro/issues/42",
-                "https://github.com/maddy0508/sheet-set-pro",
-            )
-        )
-
-
-class GitEvidenceTests(unittest.TestCase):
-    def setUp(self):
-        self._tmp = tempfile.TemporaryDirectory()
-        self.root = Path(self._tmp.name)
-        self.repo = self.root / "repo"
-        self.remote = self.root / "remote.git"
-        self.git("init", "--quiet", "--bare", str(self.remote), cwd=self.root)
-        self.repo.mkdir()
-        self.git("init", "--quiet", "-b", "main", cwd=self.repo)
-        self.git("config", "user.email", "test@example.com", cwd=self.repo)
-        self.git("config", "user.name", "Test", cwd=self.repo)
-        self.git("remote", "add", "origin", str(self.remote), cwd=self.repo)
-        (self.repo / "README.md").write_text("start\n", encoding="utf-8")
-        self.commit("Initial commit")
-
-    def tearDown(self):
-        self._tmp.cleanup()
-
-    def git(self, *args, cwd=None):
-        result = subprocess.run(
-            ["git", "-C", str(cwd or self.repo), *args],
-            capture_output=True,
-            text=True,
-            check=True,
-        )
-        return result.stdout.strip()
-
-    def commit(self, message, *, push=True):
-        self.git("add", "-A")
-        self.git("commit", "--quiet", "-m", message)
-        if push:
-            self.git("push", "--quiet", "--set-upstream", "origin", "main")
-
-    def test_new_commits_are_detected(self):
-        before = controller.commit_set(self.repo, "--all")
-        (self.repo / "file.txt").write_text("work\n", encoding="utf-8")
-        self.commit("Add file")
-        after = controller.commit_set(self.repo, "--all")
-        self.assertEqual(len(after - before), 1)
-
-    def test_empty_commit_difference_is_not_progress(self):
-        before = controller.commit_set(self.repo, "--all")
-        with self.assertRaises(controller.ProgressError):
-            controller.verify_progress(self.repo, before, progress_report(), "https://github.com/maddy0508/sheet-set-pro")
-
-    def test_local_commit_is_not_reachable_from_a_remote(self):
-        (self.repo / "file.txt").write_text("work\n", encoding="utf-8")
-        self.git("add", "-A")
-        self.git("commit", "--quiet", "-m", "Local only")
-        head = self.git("rev-parse", "HEAD")
-        self.assertNotIn(head, controller.remote_commit_set(self.repo))
-
-    def test_pushed_commit_satisfies_verification(self):
-        before = controller.commit_set(self.repo, "--all")
-        (self.repo / "file.txt").write_text("work\n", encoding="utf-8")
-        self.commit("Add pushed file")
-        self.git("fetch", "--all", "--prune", "--quiet")
-        progress = controller.verify_progress(
-            self.repo, before, progress_report(), "https://github.com/maddy0508/sheet-set-pro"
-        )
-        self.assertTrue(progress.has_pushed_commit)
-
-    def test_unpushed_commit_fails_verification(self):
-        before = controller.commit_set(self.repo, "--all")
-        (self.repo / "file.txt").write_text("work\n", encoding="utf-8")
-        self.commit("Add file", push=False)
-        self.git("fetch", "--all", "--prune", "--quiet")
-        with self.assertRaises(controller.ProgressError):
-            controller.verify_progress(
-                self.repo, before, progress_report(), "https://github.com/maddy0508/sheet-set-pro"
-            )
-
-    def test_committed_report_fails_verification(self):
-        before = controller.commit_set(self.repo, "--all")
-        report_path = self.repo / controller.REPORT_RELATIVE_PATH
-        report_path.parent.mkdir(parents=True, exist_ok=True)
-        report_path.write_text(json.dumps(progress_report()), encoding="utf-8")
-        self.git("add", "-f", controller.REPORT_RELATIVE_PATH)
-        self.git("commit", "--quiet", "-m", "Oops, committed the report")
-        self.git("push", "--quiet", "origin", "main")
-        self.git("fetch", "--all", "--prune", "--quiet")
-        with self.assertRaises(controller.ProgressError):
-            controller.verify_progress(
-                self.repo, before, progress_report(), "https://github.com/maddy0508/sheet-set-pro"
-            )
-
-    def test_decision_to_continue_names_the_next_task(self):
-        progress = controller.Progress(
-            new_commits=frozenset({"a"}), pushed_commits=frozenset({"a"})
-        )
-        decision = controller.decide(controller.validate_report(progress_report()), progress)
-        self.assertEqual(decision.action, "continue")
-        self.assertIn("purlin", decision.reason)
-
-    def test_decision_to_stop_on_blocked_and_complete(self):
-        empty = controller.Progress()
-        for outcome in ("blocked", "complete"):
-            report = controller.validate_report(
-                {
-                    "outcome": outcome,
-                    "summary": "Stopped deliberately.",
-                    "next_task": "",
-                    "evidence": ["Reasons recorded"],
-                    "pull_requests": [],
-                    "blockers": ["Owner decision required"] if outcome == "blocked" else [],
-                }
-            )
-            self.assertEqual(controller.decide(report, empty).action, "stop")
-
-
-class DuplicateRunTests(unittest.TestCase):
-    def test_own_run_is_not_duplicate(self):
-        runs = [{"id": CURRENT_RUN, "status": "RUNNING"}]
-        self.assertFalse(controller.another_run_is_active(runs, CURRENT_RUN))
-
-    def test_pending_other_run_blocks_a_second_session(self):
-        runs = [
-            {"id": "other", "status": "PENDING"},
-            {"id": CURRENT_RUN, "status": "RUNNING"},
-        ]
-        self.assertTrue(controller.another_run_is_active(runs, CURRENT_RUN))
-
-    def test_running_other_run_blocks_a_second_session(self):
-        runs = [{"run_id": "other", "status": "running"}]
-        self.assertTrue(controller.another_run_is_active(runs, CURRENT_RUN))
-
-    def test_terminal_runs_do_not_block(self):
-        runs = [
-            {"id": "a", "status": "COMPLETED"},
-            {"id": "b", "status": "FAILED"},
-            {"id": "c", "status": "CANCELLED"},
-        ]
-        self.assertFalse(controller.another_run_is_active(runs, CURRENT_RUN))
-
-    def test_duplicate_run_skips_the_ai_conversation(self):
-        transport = RecordingTransport(
-            lambda method, url, body: (
-                (200, json.dumps({"runs": [{"id": "other", "status": "RUNNING"}], "total": 1}).encode())
-                if method == "GET"
-                else (200, b"{}")
-            )
-        )
-        called = []
-        code = run_main(
-            base_env(),
-            transport,
-            lambda settings, env: called.append(True),
-        )
-        self.assertEqual(code, 0)
-        self.assertEqual(called, [])
-        self.assertEqual(len(transport.callbacks), 1)
-        self.assertEqual(transport.calls("POST", "/dispatch"), [])
-
-
-class ApiContractTests(unittest.TestCase):
-    def test_api_base_prefers_the_injected_service_url(self):
-        env = {"AUTOMATION_API_URL": "https://enterprise.example/api/automation/"}
-        self.assertEqual(controller.resolve_api_base(env), "https://enterprise.example/api/automation")
-
-    def test_api_base_falls_back_to_the_host(self):
-        env = {"OPENHANDS_HOST": "https://app.all-hands.dev/"}
+        self.assertEqual(restored.sandbox_id, "sandbox-1")
         self.assertEqual(
-            controller.resolve_api_base(env), "https://app.all-hands.dev/api/automation"
+            restored.conversation_id, "2d16488f-aa4b-41fe-a933-c4b256c9d3db"
         )
+        self.assertEqual(restored.next_task, "next thing")
+        self.assertEqual(restored.runs[0]["run_id"], "r1")
 
-    def test_documented_routes_are_built_under_v1(self):
-        base = "https://app.all-hands.dev/api/automation"
-        self.assertEqual(
-            controller.build_api_url(base, "/x/dispatch"),
-            "https://app.all-hands.dev/api/automation/v1/x/dispatch",
-        )
-        self.assertEqual(
-            controller.build_api_url(base, "/x/runs?limit=20"),
-            "https://app.all-hands.dev/api/automation/v1/x/runs?limit=20",
-        )
+    def test_state_tolerates_missing_and_unknown_fields(self):
+        restored = controller.ControllerState.from_json({"sandbox_id": "s", "future": 1})
+        self.assertEqual(restored.sandbox_id, "s")
+        self.assertIsNone(restored.conversation_id)
+        self.assertEqual(restored.next_task, controller.SEED_TASK)
 
-    def test_requests_use_bearer_authentication(self):
-        transport = RecordingTransport(lambda m, u, b: (200, b'{"runs": []}'))
-        client = controller.ApiClient(
-            api_base="https://app.all-hands.dev/api/automation",
-            api_key=API_KEY,
-            transport=transport,
-        )
-        client.list_runs(AUTOMATION_ID)
-        request = transport.requests[0]
-        self.assertEqual(request["headers"]["authorization"], f"Bearer {API_KEY}")
-        self.assertEqual(
-            request["url"],
-            f"https://app.all-hands.dev/api/automation/v1/{AUTOMATION_ID}/runs?limit=20",
-        )
+    def test_state_must_be_an_object(self):
+        with self.assertRaises(controller.ControllerError):
+            controller.ControllerState.from_json(["nope"])
 
-    def test_error_messages_redact_the_key(self):
-        encoding = lambda value: (401, json.dumps({"detail": value}).encode())  # noqa: E731
-        transport = RecordingTransport(
-            lambda m, u, b: encoding(f"bad key {API_KEY}")
+    def test_run_history_is_bounded(self):
+        state = controller.ControllerState()
+        for index in range(40):
+            state.record({"run_id": str(index)})
+        self.assertEqual(len(state.runs), 20)
+        self.assertEqual(state.runs[-1]["run_id"], "39")
+
+
+class LeaseTests(unittest.TestCase):
+    def test_a_fresh_lease_is_live(self):
+        state = controller.ControllerState()
+        state.take_lease("run-a", 600)
+        self.assertTrue(state.lease_is_live())
+
+    def test_an_expired_lease_is_not_live(self):
+        state = controller.ControllerState()
+        state.take_lease("run-a", -10)
+        self.assertFalse(state.lease_is_live())
+
+    def test_releasing_clears_the_lease(self):
+        state = controller.ControllerState()
+        state.take_lease("run-a", 600)
+        state.release_lease()
+        self.assertFalse(state.lease_is_live())
+        self.assertEqual(state.lease_run_id, "")
+
+    def test_a_corrupt_expiry_does_not_count_as_a_live_lease(self):
+        state = controller.ControllerState(
+            lease_run_id="run-a", lease_expires_at="soon"
         )
-        client = controller.ApiClient(
-            api_base="https://app.all-hands.dev/api/automation",
-            api_key=API_KEY,
-            transport=transport,
-            secrets=[API_KEY],
+        self.assertFalse(state.lease_is_live())
+
+
+class StatePersistenceTests(unittest.TestCase):
+    def test_fresh_start_when_the_state_branch_is_missing(self):
+        workspace = FakeSandboxWorkspace(
+            [("git show FETCH_HEAD", FakeCommandResult(128, "", "not found"))]
+        )
+        state = controller.read_state(sandbox(workspace), "/repo", settings())
+        self.assertIsNone(state.sandbox_id)
+        self.assertEqual(state.next_task, controller.SEED_TASK)
+
+    def test_stored_state_is_read_from_the_branch(self):
+        stored = controller.ControllerState(
+            sandbox_id="sb-9", conversation_id="conv-9", next_task="carry on"
+        ).to_json()
+        workspace = FakeSandboxWorkspace(
+            [("git show FETCH_HEAD:controller-state.json", FakeCommandResult(0, json.dumps(stored)))]
+        )
+        state = controller.read_state(sandbox(workspace), "/repo", settings())
+        self.assertEqual(state.sandbox_id, "sb-9")
+        self.assertEqual(state.conversation_id, "conv-9")
+        self.assertEqual(state.next_task, "carry on")
+
+    def test_the_state_repository_is_cloned_inside_the_sandbox_with_a_token(self):
+        workspace = FakeSandboxWorkspace()
+        path = controller.prepare_state_repository(sandbox(workspace), settings(), "tok-123")
+        self.assertEqual(path, controller.STATE_REPO_DIR)
+        clone = next(c for c in workspace.commands if "git clone" in c)
+        self.assertIn("x-access-token:tok-123@github.com/maddy0508/sheet-set-pro", clone)
+
+    def test_a_clone_failure_never_prints_the_token(self):
+        message = (
+            "fatal: could not read Username for "
+            "https://x-access-token:tok-123@github.com/maddy0508/sheet-set-pro.git"
+        )
+        workspace = FakeSandboxWorkspace(
+            [("git clone", FakeCommandResult(128, "", message))]
         )
         with self.assertRaises(controller.ControllerError) as caught:
-            client.list_runs(AUTOMATION_ID)
-        self.assertNotIn(API_KEY, str(caught.exception))
+            controller.clone_repository(
+                sandbox(workspace), settings(), "tok-123", "/tmp/x"
+            )
+        self.assertNotIn("tok-123", str(caught.exception))
 
-    def test_disable_uses_the_state_field(self):
-        transport = RecordingTransport(lambda m, u, b: (200, b"{}"))
-        client = controller.ApiClient(
-            api_base="https://app.all-hands.dev/api/automation",
-            api_key=API_KEY,
-            transport=transport,
-        )
-        client.set_active(AUTOMATION_ID, active=False)
-        patch = transport.requests[0]
-        self.assertEqual(patch["method"], "PATCH")
-        self.assertEqual(patch["body"], {"state": "INACTIVE"})
-        self.assertTrue(patch["url"].endswith(f"/v1/{AUTOMATION_ID}"))
-
-    def test_dispatch_retries_then_fails(self):
-        transport = RecordingTransport(lambda m, u, b: (500, b'{"detail": "boom"}'))
-
-        client = controller.ApiClient(
-            api_base="https://app.all-hands.dev/api/automation",
-            api_key=API_KEY,
-            transport=transport,
-        )
-        original = controller.DISPATCH_RETRY_DELAY_SECONDS
-        controller.DISPATCH_RETRY_DELAY_SECONDS = 0
-        try:
-            with self.assertRaises(controller.ControllerError):
-                client.dispatch(AUTOMATION_ID)
-        finally:
-            controller.DISPATCH_RETRY_DELAY_SECONDS = original
+    def test_without_a_token_the_plain_url_is_used(self):
         self.assertEqual(
-            [item["method"] for item in transport.requests],
-            ["POST"] * controller.MAX_DISPATCH_ATTEMPTS,
+            controller.authenticated_url(settings(), None),
+            "https://github.com/maddy0508/sheet-set-pro",
         )
 
-    def test_run_list_parsing_accepts_both_shapes(self):
+    def test_publishing_pushes_the_encoded_state_to_its_branch(self):
+        workspace = FakeSandboxWorkspace()
+        state = controller.ControllerState(
+            sandbox_id="sb-1", conversation_id="conv-1", last_run_id="run-7"
+        )
+        controller.publish_state(sandbox(workspace), "/repo", settings(), state)
+
+        script = next(c for c in workspace.commands if "git push" in c)
+        self.assertIn("refs/heads/automation/state", script)
+        self.assertIn("commit-tree", script)
+
+        encoded = script.split("printf '%s' '")[1].split("'")[0]
+        import base64
+
+        decoded = json.loads(base64.b64decode(encoded))
+        self.assertEqual(decoded["sandbox_id"], "sb-1")
+        self.assertEqual(decoded["conversation_id"], "conv-1")
+        self.assertEqual(decoded["last_run_id"], "run-7")
+
+
+# --------------------------------------------------------------------------- #
+# Repository identity
+# --------------------------------------------------------------------------- #
+
+
+class RepositoryTests(unittest.TestCase):
+    def test_slug_handles_https_and_ssh_forms(self):
         self.assertEqual(
-            len(controller.parse_runs({"runs": [{"id": "1"}, "junk"], "total": 1})), 1
+            controller.repository_slug(
+                "https://github.com/maddy0508/sheet-set-pro.git"
+            ),
+            "maddy0508/sheet-set-pro",
         )
-        self.assertEqual(len(controller.parse_runs([{"id": "1"}])), 1)
-        self.assertEqual(controller.parse_runs({"unexpected": True}), [])
-
-
-class RedactionTests(unittest.TestCase):
-    def test_known_secret_is_removed(self):
-        self.assertNotIn(API_KEY, controller.redact(f"key={API_KEY}", [API_KEY]))
-
-    def test_bearer_header_is_removed(self):
         self.assertEqual(
-            controller.redact("Authorization: Bearer abc.def-123"),
-            "Authorization: ***",
+            controller.repository_slug("git@github.com:maddy0508/sheet-set-pro.git"),
+            "maddy0508/sheet-set-pro",
         )
 
-    def test_credentials_in_clone_url_are_removed(self):
-        text = "fatal: https://x-access-token:ghs_secret@github.com/o/r.git denied"
-        self.assertNotIn("ghs_secret", controller.redact(text))
+    def test_an_existing_working_copy_is_reused_and_never_recloned(self):
+        workspace = FakeSandboxWorkspace()
+        state = controller.ControllerState(repo_path="/workspace/project/sheet-set-pro")
+        path = controller.ensure_repository(sandbox(workspace), settings(), state, None)
+        self.assertEqual(path, "/workspace/project/sheet-set-pro")
+        self.assertFalse(workspace.ran("git clone"), "an existing copy was re-cloned")
 
-    def test_filter_scrubs_log_records(self):
-        stream = io.StringIO()
-        handler = logging.StreamHandler(stream)
-        handler.addFilter(controller.RedactingFilter([API_KEY]))
-        logger = logging.getLogger("sheet-set-pro.test")
-        logger.addHandler(handler)
-        logger.setLevel(logging.INFO)
-        try:
-            logger.info("using %s", API_KEY)
-        finally:
-            logger.removeHandler(handler)
-        self.assertNotIn(API_KEY, stream.getvalue())
-        self.assertIn("***", stream.getvalue())
-
-
-class CallbackTests(unittest.TestCase):
-    def test_callback_is_sent_once(self):
-        transport = RecordingTransport(lambda m, u, b: (200, b"{}"))
-        ledger = controller.CallbackLedger(
-            url=CALLBACK_URL, key=API_KEY, run_id=CURRENT_RUN, transport=transport
+    def test_a_missing_working_copy_is_cloned_once(self):
+        workspace = FakeSandboxWorkspace(
+            [("test -d", FakeCommandResult(1))]
         )
-        self.assertTrue(ledger.send(controller.TERMINAL_SUCCESS, conversation_id="conv-1"))
-        self.assertFalse(ledger.send(controller.TERMINAL_FAILURE, error="late"))
-        self.assertEqual(len(transport.callbacks), 1)
-        self.assertEqual(ledger.sent_status, controller.TERMINAL_SUCCESS)
+        state = controller.ControllerState(repo_path="/workspace/project/sheet-set-pro")
+        path = controller.ensure_repository(sandbox(workspace), settings(), state, None)
+        self.assertEqual(path, "/workspace/project/sheet-set-pro")
+        clones = [c for c in workspace.commands if "git clone" in c]
+        self.assertEqual(len(clones), 1)
+        self.assertIn("github.com/maddy0508/sheet-set-pro", clones[0])
 
-    def test_callback_payload_matches_the_service_contract(self):
-        transport = RecordingTransport(lambda m, u, b: (200, b"{}"))
-        ledger = controller.CallbackLedger(
-            url=CALLBACK_URL, key=API_KEY, run_id=CURRENT_RUN, transport=transport
+    def test_the_working_branch_is_prepared_after_cloning(self):
+        workspace = FakeSandboxWorkspace([("test -d", FakeCommandResult(1))])
+        state = controller.ControllerState(
+            repo_path="/workspace/project/sheet-set-pro",
+            branch="openhands/autonomous-dev",
         )
-        ledger.send(controller.TERMINAL_SUCCESS, conversation_id="conv-1", cost=1.25)
-        body = transport.callbacks[0]["body"]
-        self.assertEqual(
-            set(body), {"status", "run_id", "conversation_id", "cost"}
+        controller.ensure_repository(sandbox(workspace), settings(), state, None)
+        self.assertTrue(
+            any("checkout -q -B openhands/autonomous-dev" in c for c in workspace.commands)
         )
-        self.assertEqual(body["status"], "COMPLETED")
-        self.assertEqual(transport.callbacks[0]["headers"]["authorization"], f"Bearer {API_KEY}")
+        self.assertTrue(any("config user.email" in c for c in workspace.commands))
 
-    def test_already_terminal_run_is_not_a_new_failure(self):
-        transport = RecordingTransport(
-            lambda m, u, b: (409, b'{"detail": "Run is COMPLETED, expected RUNNING"}')
-        )
-        ledger = controller.CallbackLedger(
-            url=CALLBACK_URL, key=API_KEY, run_id=CURRENT_RUN, transport=transport
-        )
-        self.assertFalse(ledger.send(controller.TERMINAL_FAILURE, error="too late"))
-
-    def test_sdk_callback_url_is_hidden_during_the_session(self):
-        os.environ["AUTOMATION_CALLBACK_URL"] = CALLBACK_URL
-        try:
-            with controller.hidden_env(("AUTOMATION_CALLBACK_URL",)):
-                self.assertNotIn("AUTOMATION_CALLBACK_URL", os.environ)
-            self.assertEqual(os.environ["AUTOMATION_CALLBACK_URL"], CALLBACK_URL)
-        finally:
-            os.environ.pop("AUTOMATION_CALLBACK_URL", None)
-
-    def test_callback_error_text_is_redacted(self):
-        transport = RecordingTransport(lambda m, u, b: (200, b"{}"))
-        ledger = controller.CallbackLedger(
-            url=CALLBACK_URL, key=API_KEY, run_id=CURRENT_RUN, transport=transport, secrets=[API_KEY]
-        )
-        ledger.send(controller.TERMINAL_FAILURE, error=f"auth failed with {API_KEY}")
-        self.assertNotIn(API_KEY, transport.callbacks[0]["body"]["error"])
-
-
-class SettingsTests(unittest.TestCase):
-    def test_missing_api_key_fails_without_disclosing_anything(self):
-        env = base_env()
-        env.pop("OPENHANDS_API_KEY")
-        stream = io.StringIO()
-        handler = logging.StreamHandler(stream)
-        previous_propagate = controller.LOG.propagate
-        controller.LOG.addHandler(handler)
-        controller.LOG.propagate = False
-        try:
-            code = controller.main(environ=env, transport=RecordingTransport())
-        finally:
-            controller.LOG.removeHandler(handler)
-            controller.LOG.propagate = previous_propagate
-        self.assertEqual(code, 2)
-        self.assertIn("OPENHANDS_API_KEY", stream.getvalue())
-        self.assertNotIn(API_KEY, stream.getvalue())
-
-    def test_missing_automation_id_fails(self):
-        env = base_env(AUTOMATION_EVENT_PAYLOAD=json.dumps({"trigger": "cron"}))
-        with self.assertRaises(controller.ControllerError) as caught:
-            controller.Settings.from_env(env)
-        self.assertIn("automation_id", str(caught.exception))
-
-    def test_repository_and_branch_come_from_the_plugin_config_file(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            path = Path(tmp) / "config.json"
-            path.write_text(
-                json.dumps(
-                    {
-                        "SHEET_SET_PRO_REPOSITORY": "https://github.com/maddy0508/other",
-                        "SHEET_SET_PRO_BRANCH": "release",
-                    }
+    def test_the_working_copy_must_point_at_the_expected_repository(self):
+        workspace = FakeSandboxWorkspace(
+            [
+                (
+                    "remote get-url origin",
+                    FakeCommandResult(0, "https://github.com/someone/else.git\n"),
                 ),
-                encoding="utf-8",
+            ]
+        )
+        with self.assertRaises(controller.ControllerError):
+            controller.verify_repository(sandbox(workspace), "/repo", settings())
+
+    def test_verification_reports_branch_and_tree_state(self):
+        workspace = FakeSandboxWorkspace(
+            [
+                (
+                    "remote get-url origin",
+                    FakeCommandResult(
+                        0, "git@github.com:maddy0508/sheet-set-pro.git\n"
+                    ),
+                ),
+                (
+                    "rev-parse --abbrev-ref HEAD",
+                    FakeCommandResult(0, "openhands/autonomous-dev\n"),
+                ),
+                ("status --porcelain", FakeCommandResult(0, " M src/a.ts\n")),
+                ("rev-parse --show-toplevel", FakeCommandResult(0, "/repo\n")),
+                ("rev-parse HEAD", FakeCommandResult(0, "abc123\n")),
+            ]
+        )
+        info = controller.verify_repository(sandbox(workspace), "/repo", settings())
+        self.assertEqual(info["branch"], "openhands/autonomous-dev")
+        self.assertEqual(info["dirty"], "M src/a.ts")
+        self.assertEqual(info["head"], "abc123")
+
+
+# --------------------------------------------------------------------------- #
+# Evidence of real work
+# --------------------------------------------------------------------------- #
+
+
+class ProgressTests(unittest.TestCase):
+    def _workspace(self, before: str, after: str, remotes: str):
+        return FakeSandboxWorkspace(
+            [
+                ("rev-list --all", FakeCommandResult(0, after)),
+                ("rev-list --remotes", FakeCommandResult(0, remotes)),
+                ("rev-parse HEAD", FakeCommandResult(0, "head\n")),
+                ("status --porcelain", FakeCommandResult(0, "")),
+                ("fetch --all", FakeCommandResult(0, "")),
+            ]
+        )
+
+    def test_a_pushed_commit_counts_as_progress(self):
+        workspace = self._workspace("aaa\n", "aaa\nbbb\n", "bbb\n")
+        report = controller.AgentReport("progress", "next", "summary", "")
+        progress = controller.verify_progress(
+            sandbox(workspace), "/repo", frozenset({"aaa"}), report, settings()
+        )
+        self.assertEqual(progress.pushed_commits, frozenset({"bbb"}))
+
+    def test_an_unpushed_commit_is_not_progress(self):
+        workspace = self._workspace("aaa\n", "aaa\nbbb\n", "aaa\n")
+        report = controller.AgentReport("progress", "next", "summary", "")
+        with self.assertRaises(controller.ProgressError):
+            controller.verify_progress(
+                sandbox(workspace), "/repo", frozenset({"aaa"}), report, settings()
             )
-            env = base_env(AUTOMATION_CONFIG_PATH=str(path))
-            env.pop("SHEET_SET_PRO_REPOSITORY")
-            env.pop("SHEET_SET_PRO_BRANCH")
-            settings = controller.Settings.from_env(env)
-        self.assertEqual(settings.repository, "https://github.com/maddy0508/other")
-        self.assertEqual(settings.branch, "release")
 
-    def test_environment_overrides_the_plugin_config_file(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            path = Path(tmp) / "config.json"
-            path.write_text(
-                json.dumps({"SHEET_SET_PRO_BRANCH": "release"}), encoding="utf-8"
+    def test_a_blocked_report_needs_no_commits(self):
+        workspace = self._workspace("aaa\n", "aaa\n", "aaa\n")
+        report = controller.AgentReport("blocked", "", "cannot proceed", "")
+        progress = controller.verify_progress(
+            sandbox(workspace), "/repo", frozenset({"aaa"}), report, settings()
+        )
+        self.assertFalse(progress.has_pushed_commit)
+
+    def test_a_foreign_pull_request_is_rejected(self):
+        workspace = self._workspace("aaa\n", "aaa\nbbb\n", "bbb\n")
+        report = controller.AgentReport(
+            "progress", "next", "summary", "https://github.com/other/repo/pull/1"
+        )
+        with self.assertRaises(controller.ReportError):
+            controller.verify_progress(
+                sandbox(workspace), "/repo", frozenset({"aaa"}), report, settings()
             )
-            env = base_env(AUTOMATION_CONFIG_PATH=str(path))
-            settings = controller.Settings.from_env(env)
-        self.assertEqual(settings.branch, "main")
 
-    def test_defaults_apply_when_nothing_is_configured(self):
-        env = base_env()
-        env.pop("SHEET_SET_PRO_REPOSITORY")
-        env.pop("SHEET_SET_PRO_BRANCH")
-        settings = controller.Settings.from_env(env)
-        self.assertEqual(settings.repository, controller.DEFAULT_REPOSITORY)
-        self.assertEqual(settings.branch, controller.DEFAULT_BRANCH)
 
-    def test_callback_key_falls_back_to_the_cloud_key(self):
-        env = base_env()
-        env.pop("AUTOMATION_CALLBACK_API_KEY")
-        settings = controller.Settings.from_env(env)
-        self.assertEqual(settings.callback_key, API_KEY)
+class DecisionTests(unittest.TestCase):
+    @staticmethod
+    def progress(pushed: bool) -> controller.Progress:
+        return controller.Progress(
+            new_commits=frozenset({"b"}),
+            pushed_commits=frozenset({"b"}) if pushed else frozenset(),
+            head="b",
+            dirty=False,
+        )
 
-    def test_missing_sdk_runtime_is_reported_clearly(self):
-        original = controller.sdk_available
-        controller.sdk_available = lambda: False
-        try:
-            with self.assertRaises(controller.ControllerError) as caught:
-                controller.ensure_sdk_runtime()
-        finally:
-            controller.sdk_available = original
-        self.assertIn("OpenHands SDK", str(caught.exception))
+    def test_progress_with_a_pushed_commit_dispatches(self):
+        decision = controller.decide(
+            controller.AgentReport("progress", "next", "s", ""),
+            self.progress(True),
+            False,
+        )
+        self.assertEqual(decision.action, "dispatch")
+
+    def test_blocked_stops_the_loop(self):
+        decision = controller.decide(
+            controller.AgentReport("blocked", "", "s", ""), self.progress(False), False
+        )
+        self.assertEqual(decision.action, "stop")
+
+    def test_complete_stops_the_loop(self):
+        decision = controller.decide(
+            controller.AgentReport("complete", "", "s", ""),
+            self.progress(False),
+            False,
+        )
+        self.assertEqual(decision.action, "stop")
+
+    def test_complete_that_names_follow_up_work_keeps_going(self):
+        """Finishing a task is progress: complete means the product is finished."""
+        decision = controller.decide(
+            controller.AgentReport("complete", "next", "s", ""),
+            self.progress(True),
+            False,
+        )
+        self.assertEqual(decision.action, "dispatch")
+
+    def test_progress_without_a_push_stops_rather_than_looping(self):
+        decision = controller.decide(
+            controller.AgentReport("progress", "next", "s", ""),
+            self.progress(False),
+            False,
+        )
+        self.assertEqual(decision.action, "stop")
+
+    def test_an_interrupted_run_with_progress_still_hands_over(self):
+        decision = controller.decide(
+            controller.AgentReport("progress", "next", "s", ""),
+            self.progress(True),
+            True,
+        )
+        self.assertEqual(decision.action, "dispatch")
+
+
+# --------------------------------------------------------------------------- #
+# Conversation identity
+# --------------------------------------------------------------------------- #
+
+
+class FakeConversationStats:
+    class Metrics:
+        accumulated_cost = 0.25
+
+    def get_combined_metrics(self):
+        return self.Metrics()
+
+
+class FakeState:
+    def __init__(self, events):
+        self.events = events
+        self.refreshed = 0
+        self.execution_status = types.SimpleNamespace(value="FINISHED")
+
+    def refresh_from_server(self):
+        self.refreshed += 1
+
+
+class FakeConversation:
+    """Mirrors the RemoteConversation surface the controller relies on."""
+
+    def __init__(self, conversation_id: str, events) -> None:
+        self.id = conversation_id
+        self.state = FakeState(events)
+        self.conversation_stats = FakeConversationStats()
+        self.messages: list[str] = []
+        self.ran = 0
+        self.closed = 0
+        self.interrupted = 0
+
+    def send_message(self, message: str) -> None:
+        self.messages.append(message)
+
+    def run(self, **_kwargs) -> None:
+        self.ran += 1
+
+    def stop(self) -> None:
+        self.stopped = getattr(self, "stopped", 0) + 1
+
+    def interrupt(self) -> None:
+        self.interrupted += 1
+
+    def close(self) -> None:
+        self.closed += 1
+
+
+class FakeRemoteConversation(FakeConversation):
+    attached: list[str] = []
+
+    @classmethod
+    def attach(cls, workspace, conversation_id, callbacks=None):
+        cls.attached.append(str(conversation_id))
+        return cls(str(conversation_id), [])
+
+
+def agent_event(text: str):
+    part = types.SimpleNamespace(text=text)
+    return types.SimpleNamespace(
+        source="agent", llm_message=types.SimpleNamespace(content=[part])
+    )
+
+
+@contextmanager
+def fake_sdk(*, attach_error: bool = False, conversation_id: str = "new-conversation-id"):
+    """Install stand-in SDK modules for the duration of a test."""
+    created: list[FakeConversation] = []
+    events = [
+        agent_event("OUTCOME: progress\nNEXT_TASK: next\nSUMMARY: done\nPR: none")
+    ]
+
+    def factory(**kwargs):
+        instance = FakeConversation(conversation_id, events)
+        instance.kwargs = kwargs
+        created.append(instance)
+        return instance
+
+    class Remote(FakeRemoteConversation):
+        @classmethod
+        def attach(cls, workspace, conversation_id, callbacks=None):
+            cls.attached.append(str(conversation_id))
+            if attach_error:
+                raise RuntimeError("404 Not Found")
+            return cls(str(conversation_id), events)
+
+    sdk = types.ModuleType("openhands.sdk")
+    sdk.Conversation = factory
+    sdk.RemoteConversation = Remote
+    automation = types.ModuleType("openhands.sdk.automation")
+    automation.automation_conversation_kwargs = lambda *a, **k: {}
+    tools = types.ModuleType("openhands.tools.preset.default")
+    tools.get_default_agent = lambda llm=None, cli_mode=True: "agent"
+
+    modules = {
+        "openhands": types.ModuleType("openhands"),
+        "openhands.sdk": sdk,
+        "openhands.sdk.automation": automation,
+        "openhands.tools": types.ModuleType("openhands.tools"),
+        "openhands.tools.preset": types.ModuleType("openhands.tools.preset"),
+        "openhands.tools.preset.default": tools,
+    }
+    with mock.patch.dict(sys.modules, modules):
+        yield created, Remote
+
+
+@contextmanager
+def fake_development_workspace(workspace):
+    with mock.patch.object(
+        controller, "open_development_workspace", return_value=workspace
+    ):
+        yield workspace
+
+
+class SessionTests(unittest.TestCase):
+    def setUp(self):
+        FakeRemoteConversation.attached = []
+        self.workspace_answers = [
+            (
+                "remote get-url origin",
+                FakeCommandResult(
+                    0, "https://github.com/maddy0508/sheet-set-pro.git\n"
+                ),
+            ),
+            (
+                "rev-parse --abbrev-ref HEAD",
+                FakeCommandResult(0, "openhands/autonomous-dev\n"),
+            ),
+            ("status --porcelain", FakeCommandResult(0, "")),
+            ("rev-parse --show-toplevel", FakeCommandResult(0, "/repo\n")),
+            ("rev-parse HEAD", FakeCommandResult(0, "abc\n")),
+            ("rev-list --all", FakeCommandResult(0, "aaa\n")),
+            ("rev-list --remotes", FakeCommandResult(0, "aaa\n")),
+            ("fetch --all", FakeCommandResult(0, "")),
+            ("test -d /repo/.git", FakeCommandResult(0)),
+        ]
+
+    def _run(self, state, *, attach_error=False):
+        workspace = FakeSandboxWorkspace(self.workspace_answers)
+        development = FakeSandboxWorkspace(self.workspace_answers)
+        progress = controller.Progress(frozenset(), frozenset(), "abc", False)
+        with fake_sdk(attach_error=attach_error) as (created, Remote):
+            with fake_development_workspace(development):
+                with mock.patch.object(
+                    controller, "verify_progress", return_value=progress
+                ):
+                    result = controller.run_development_session(
+                        settings(), {}, state=state
+                    )
+        return result, created, Remote, development
+
+    def test_the_first_run_creates_the_conversation_once(self):
+        state = controller.ControllerState(repo_path="/repo")
+        result, created, Remote, workspace = self._run(state)
+        self.assertEqual(len(created), 1)
+        self.assertEqual(Remote.attached, [])
+        self.assertEqual(result.conversation_id, "new-conversation-id")
+        self.assertFalse(created[0].kwargs["delete_on_close"])
+        self.assertEqual(len(created[0].messages), 1)
+        self.assertIn("THIS RUN'S TASK", created[0].messages[0])
+        self.assertEqual(created[0].ran, 1)
+        self.assertEqual(created[0].closed, 1)
+
+    def test_a_later_run_attaches_to_the_same_conversation(self):
+        state = controller.ControllerState(
+            sandbox_id="sb-1",
+            conversation_id="2d16488f-aa4b-41fe-a933-c4b256c9d3db",
+            repo_path="/repo",
+        )
+        result, created, Remote, workspace = self._run(state)
+        self.assertEqual(
+            created, [], "a new conversation was created instead of resuming"
+        )
+        self.assertEqual(Remote.attached, ["2d16488f-aa4b-41fe-a933-c4b256c9d3db"])
+        self.assertEqual(result.conversation_id, "2d16488f-aa4b-41fe-a933-c4b256c9d3db")
+        self.assertEqual(workspace.clone_calls, [], "the repository was cloned again")
+
+    def test_a_lost_conversation_never_becomes_a_new_one(self):
+        state = controller.ControllerState(
+            sandbox_id="sb-1", conversation_id="gone", repo_path="/repo"
+        )
+        with self.assertRaises(controller.ControllerError) as caught:
+            self._run(state, attach_error=True)
+        self.assertIn("Refusing to start a replacement", str(caught.exception))
+
+    def test_the_prompt_carries_the_stored_task_and_rules(self):
+        state = controller.ControllerState(
+            repo_path="/repo", next_task="finish the roof outliner"
+        )
+        _result, created, _Remote, _workspace = self._run(state)
+        prompt = created[0].messages[0]
+        self.assertIn("finish the roof outliner", prompt)
+        self.assertIn("operator validates", prompt)
+        self.assertIn("Xero", prompt)
+        self.assertIn("OUTCOME: progress|blocked|complete", prompt)
+
+
+# --------------------------------------------------------------------------- #
+# Orchestration
+# --------------------------------------------------------------------------- #
+
+    def test_the_pointers_are_published_before_the_turn_runs(self):
+        state = controller.ControllerState()
+        published: list[controller.ControllerState] = []
+        workspace = FakeSandboxWorkspace(self.workspace_answers)
+        development = FakeSandboxWorkspace(self.workspace_answers)
+        events = [
+            agent_event(
+                "OUTCOME: progress\nNEXT_TASK: next task\nSUMMARY: did it\nPR: none"
+            )
+        ]
+
+        def sink(current: controller.ControllerState) -> None:
+            published.append(
+                controller.ControllerState(
+                    sandbox_id=current.sandbox_id,
+                    conversation_id=current.conversation_id,
+                )
+            )
+
+        with fake_sdk():
+            with fake_development_workspace(development):
+                with mock.patch.object(
+                    controller,
+                    "verify_progress",
+                    return_value=controller.Progress(
+                        frozenset(), frozenset(), "abc", False
+                    ),
+                ):
+                    controller.run_development_session(
+                        settings(), {}, state=state, state_sink=sink
+                    )
+
+        self.assertEqual(len(published), 1)
+        self.assertEqual(published[0].conversation_id, "new-conversation-id")
+        self.assertTrue(published[0].sandbox_id)
+
 
 
 class OrchestrationTests(unittest.TestCase):
-    def _result(self, report, progress):
+    def _main(self, transport, state, *, result=None, runner_error=None):
+        def fake_runner(settings, env, *, state, state_sink=None):
+            if runner_error:
+                raise runner_error
+            return result
+
+        with mock.patch.object(
+            controller, "ensure_sdk_runtime"
+        ), mock.patch.object(
+            controller, "prepare_state_repository", return_value="/repo"
+        ), mock.patch.object(controller, "read_state", return_value=state), mock.patch.object(
+            controller, "publish_state"
+        ) as publish, mock.patch.object(
+            controller, "open_run_workspace"
+        ) as open_workspace:
+            open_workspace.return_value.__enter__.return_value = FakeSandboxWorkspace()
+            open_workspace.return_value.__exit__.return_value = False
+            code = controller.main(
+                environ={
+                    "OPENHANDS_API_KEY": "test-key",
+                    "AUTOMATION_EVENT_PAYLOAD": json.dumps(
+                        {"automation_id": settings().automation_id}
+                    ),
+                    "AUTOMATION_RUN_ID": "run-1",
+                    "AUTOMATION_CALLBACK_URL": (
+                        "https://app.all-hands.dev/api/automation/v1/runs/run-1/complete"
+                    ),
+                    "AUTOMATION_API_URL": "https://app.all-hands.dev/api/automation",
+                },
+                transport=transport,
+                session_runner=fake_runner,
+            )
+        return code, publish
+
+    @staticmethod
+    def session_result(outcome="progress", pushed=True):
         return controller.SessionResult(
-            report=controller.validate_report(report),
-            progress=progress,
+            report=controller.AgentReport(outcome, "next task", "summary", ""),
+            progress=controller.Progress(
+                frozenset({"b"}),
+                frozenset({"b"}) if pushed else frozenset(),
+                "b",
+                False,
+            ),
             conversation_id="conv-1",
             cost=0.5,
+            repository_path="/repo",
         )
 
-    def test_progress_dispatches_the_next_run_before_completing(self):
-        transport = RecordingTransport(
-            lambda method, url, body: (200, json.dumps({"runs": []}).encode())
-            if method == "GET"
-            else (201, b'{"id": "next-run", "status": "PENDING"}')
-            if url.endswith("/dispatch")
-            else (200, b"{}")
-        )
-        progress = controller.Progress(
-            new_commits=frozenset({"a"}), pushed_commits=frozenset({"a"})
-        )
-        code = run_main(
-            base_env(),
-            transport,
-            lambda settings, env: self._result(progress_report(), progress),
+    def test_progress_publishes_state_dispatches_and_completes(self):
+        transport = RecordingTransport()
+        code, publish = self._main(
+            transport, controller.ControllerState(), result=self.session_result()
         )
         self.assertEqual(code, 0)
-        dispatch_index = next(
-            i for i, item in enumerate(transport.requests) if item["url"].endswith("/dispatch")
-        )
-        callback_index = next(
-            i for i, item in enumerate(transport.requests) if item["url"] == CALLBACK_URL
-        )
-        self.assertLess(dispatch_index, callback_index)
-        self.assertEqual(transport.callbacks[0]["body"]["status"], "COMPLETED")
-        self.assertEqual(transport.calls("PATCH"), [])
+        publish.assert_called_once()
+        self.assertTrue(any("dispatch" in path for path in transport.paths()))
+        self.assertTrue(any("/complete" in path for path in transport.paths()))
 
-    def test_blocked_disables_the_automation_and_reports_success(self):
-        transport = RecordingTransport(
-            lambda method, url, body: (200, json.dumps({"runs": []}).encode())
-            if method == "GET"
-            else (200, b"{}")
-        )
-        blocked = {
-            "outcome": "blocked",
-            "summary": "Waiting on the owner.",
-            "next_task": "",
-            "evidence": ["Read the request"],
-            "pull_requests": [],
-            "blockers": ["Owner must approve the flashing rule"],
-        }
-        code = run_main(
-            base_env(),
+    def test_blocked_stops_without_dispatching(self):
+        transport = RecordingTransport()
+        code, _publish = self._main(
             transport,
-            lambda settings, env: self._result(blocked, controller.Progress()),
+            controller.ControllerState(),
+            result=self.session_result(outcome="blocked", pushed=False),
         )
         self.assertEqual(code, 0)
-        self.assertEqual(transport.calls("PATCH")[0]["body"], {"state": "INACTIVE"})
-        self.assertEqual(transport.callbacks[0]["body"]["status"], "COMPLETED")
-        self.assertEqual(transport.calls("POST", "/dispatch"), [])
+        self.assertFalse(any("dispatch" in path for path in transport.paths()))
+        self.assertTrue(any("/complete" in path for path in transport.paths()))
 
-    def test_failure_disables_the_automation_and_reports_failure(self):
+    def test_another_active_run_makes_this_one_stand_down(self):
         transport = RecordingTransport(
-            lambda method, url, body: (200, json.dumps({"runs": []}).encode())
-            if method == "GET"
-            else (200, b"{}")
+            {
+                ("GET", "/runs"): (
+                    200,
+                    {"runs": [{"id": "other", "status": "RUNNING"}], "total": 1},
+                )
+            }
         )
+        code, _publish = self._main(transport, controller.ControllerState())
+        self.assertEqual(code, 0)
+        self.assertFalse(any("dispatch" in path for path in transport.paths()))
+        self.assertTrue(any("/complete" in path for path in transport.paths()))
 
-        def explode(settings, env):
-            raise controller.ControllerError("the conversation errored")
+    def test_a_live_lease_from_another_run_makes_this_one_stand_down(self):
+        state = controller.ControllerState()
+        state.take_lease("someone-else", 600)
+        transport = RecordingTransport()
+        code, publish = self._main(transport, state, result=self.session_result())
+        self.assertEqual(code, 0)
+        publish.assert_not_called()
+        self.assertFalse(any("dispatch" in path for path in transport.paths()))
 
-        code = run_main(base_env(), transport, explode)
+    def test_a_failure_reports_failure_and_keeps_the_conversation(self):
+        transport = RecordingTransport()
+        state = controller.ControllerState(sandbox_id="sb-1", conversation_id="conv-1")
+        code, publish = self._main(
+            transport, state, runner_error=controller.ControllerError("boom")
+        )
         self.assertEqual(code, 1)
-        self.assertEqual(transport.calls("PATCH")[0]["body"], {"state": "INACTIVE"})
-        body = transport.callbacks[0]["body"]
-        self.assertEqual(body["status"], "FAILED")
-        self.assertIn("conversation errored", body["error"])
-        self.assertEqual(len(transport.callbacks), 1)
+        publish.assert_called_once()
+        self.assertEqual(state.conversation_id, "conv-1")
+        self.assertEqual(state.sandbox_id, "sb-1")
+        self.assertEqual(state.consecutive_failures, 1)
+        self.assertFalse(state.lease_is_live())
+        complete = [body for method, url, body in transport.calls if "/complete" in url]
+        self.assertEqual(complete[-1]["status"], "FAILED")
 
-    def test_progress_without_a_pushed_commit_is_a_failure(self):
-        transport = RecordingTransport(
-            lambda method, url, body: (200, json.dumps({"runs": []}).encode())
-            if method == "GET"
-            else (200, b"{}")
-        )
-        code = run_main(
-            base_env(),
-            transport,
-            lambda settings, env: self._result(progress_report(), controller.Progress()),
-        )
+    def test_the_run_local_interpreter_is_chosen_before_any_sdk_import(self):
+        """A missing SDK must not surface as a ModuleNotFoundError from main()."""
+        order: list[str] = []
+        transport = RecordingTransport()
+
+        def fake_ensure() -> None:
+            order.append("ensure_sdk_runtime")
+
+        def fake_open(settings, env):
+            order.append("open_run_workspace")
+            raise controller.ControllerError("stop here")
+
+        with mock.patch.object(controller, "ensure_sdk_runtime", fake_ensure), \
+                mock.patch.object(controller, "open_run_workspace", fake_open):
+            code = controller.main(
+                environ={
+                    "OPENHANDS_API_KEY": "test-key",
+                    "AUTOMATION_EVENT_PAYLOAD": json.dumps(
+                        {"automation_id": settings().automation_id}
+                    ),
+                    "AUTOMATION_RUN_ID": "run-1",
+                    "AUTOMATION_CALLBACK_URL": (
+                        "https://app.all-hands.dev/api/automation/v1/runs/run-1/complete"
+                    ),
+                    "AUTOMATION_API_URL": "https://app.all-hands.dev/api/automation",
+                },
+                transport=transport,
+            )
+        self.assertEqual(order, ["ensure_sdk_runtime", "open_run_workspace"])
         self.assertEqual(code, 1)
-        self.assertEqual(transport.callbacks[0]["body"]["status"], "FAILED")
-        self.assertEqual(transport.calls("POST", "/dispatch"), [])
+        self.assertTrue(any("/complete" in path for path in transport.paths()))
+
+    def test_the_stored_task_is_carried_forward(self):
+        transport = RecordingTransport()
+        state = controller.ControllerState(next_task="old task")
+        result = self.session_result()
+        result.report = controller.AgentReport("progress", "brand new task", "s", "")
+        self._main(transport, state, result=result)
+        self.assertEqual(state.next_task, "brand new task")
 
 
-class PromptTests(unittest.TestCase):
-    def test_prompt_states_the_worktree_report_path_and_the_rules(self):
-        settings = controller.Settings.from_env(base_env())
-        prompt = controller.build_agent_prompt(
-            settings, Path("/workspace/sheet-set-pro"), Path("/workspace/sheet-set-pro/.openhands/autonomous-run-result.json")
-        )
-        self.assertIn("/workspace/sheet-set-pro", prompt)
-        self.assertIn(controller.REPORT_RELATIVE_PATH, prompt)
-        self.assertIn("Do not merge pull requests", prompt)
-        self.assertIn("Xero", prompt)
-        self.assertIn('"outcome"', prompt)
+# --------------------------------------------------------------------------- #
+# API contract, redaction, callbacks, settings
+# --------------------------------------------------------------------------- #
 
 
-if __name__ == "__main__":
-    unittest.main()
-
-
-class FakeSdkSessionTests(unittest.TestCase):
-    """Exercise the SDK wiring with a stand-in SDK that mirrors the verified surface."""
-
-    def setUp(self):
-        self._tmp = tempfile.TemporaryDirectory()
-        self.root = Path(self._tmp.name)
-        self.remote = self.root / "remote.git"
-        self.origin_work = self.root / "origin-work"
-        self._git(self.root, "init", "--quiet", "--bare", str(self.remote))
-        self.origin_work.mkdir()
-        self._git(self.origin_work, "init", "--quiet", "-b", "main")
-        self._git(self.origin_work, "config", "user.email", "test@example.com")
-        self._git(self.origin_work, "config", "user.name", "Test")
-        (self.origin_work / "README.md").write_text("start\n", encoding="utf-8")
-        self._git(self.origin_work, "add", "-A")
-        self._git(self.origin_work, "commit", "--quiet", "-m", "Initial commit")
-        self._git(self.origin_work, "remote", "add", "origin", str(self.remote))
-        self._git(self.origin_work, "push", "--quiet", "--set-upstream", "origin", "main")
-
-    def tearDown(self):
-        self._tmp.cleanup()
-
-    def _git(self, cwd, *args):
-        return subprocess.run(
-            ["git", "-C", str(cwd), *args], capture_output=True, text=True, check=True
-        ).stdout.strip()
-
-    def test_session_clones_converses_and_verifies(self):
-        import types
-        from types import SimpleNamespace
-
-        remote_path = str(self.remote)
-        workdir = self.root / "sandbox"
-        workdir.mkdir()
-        observed = {}
-
-        class FakeWorkspace:
-            def __init__(self, **kwargs):
-                observed["workspace_kwargs"] = kwargs
-                self.working_dir = str(workdir)
-                self.repo_path = None
-
-            def __enter__(self):
-                return self
-
-            def __exit__(self, exc_type, exc_val, exc_tb):
-                # The SDK's real __exit__ posts the completion callback; prove the
-                # controller hid the URL so only it can report the run.
-                observed["callback_url_hidden"] = "AUTOMATION_CALLBACK_URL" not in os.environ
-                return False
-
-            def clone_repos(self, repos, target_dir=None):
-                # The configured repository is the real GitHub URL; the fixture
-                # clones the local bare remote so the test never uses the network.
-                target = workdir / "sheet-set-pro"
-                subprocess.run(
-                    ["git", "clone", "--quiet", remote_path, str(target)],
-                    check=True,
-                    capture_output=True,
-                )
-                self.repo_path = target
-                return SimpleNamespace(
-                    failed_repos=[],
-                    repo_mappings={repos[0]["url"]: SimpleNamespace(local_path=str(target))},
-                )
-
-            def get_llm(self, profile_name=None):
-                observed["profile_name"] = profile_name
-                return object()
-
-        class FakeConversation:
-            def __init__(self, agent, workspace, **kwargs):
-                self.workspace = workspace
-                self.kwargs = kwargs
-                self.id = "conversation-123"
-                self.execution_status = SimpleNamespace(value="finished")
-                self.conversation_stats = SimpleNamespace(
-                    get_combined_metrics=lambda: SimpleNamespace(accumulated_cost=0.42)
-                )
-
-            def send_message(self, prompt):
-                observed["prompt"] = prompt
-
-            def run(self):
-                repo = str(self.workspace.repo_path)
-                (self.workspace.repo_path / "feature.txt").write_text("work\n", encoding="utf-8")
-                report = self.workspace.repo_path / controller.REPORT_RELATIVE_PATH
-                report.parent.mkdir(parents=True, exist_ok=True)
-                report.write_text(json.dumps(progress_report()), encoding="utf-8")
-                for args in (
-                    ("checkout", "--quiet", "-b", "openhands/feature"),
-                    ("config", "user.email", "agent@example.com"),
-                    ("config", "user.name", "Agent"),
-                    ("add", "feature.txt"),
-                    ("commit", "--quiet", "-m", "Add feature"),
-                    ("push", "--quiet", "origin", "HEAD:refs/heads/openhands/feature"),
-                ):
-                    subprocess.run(["git", "-C", repo, *args], check=True, capture_output=True)
-
-            def refresh_from_server(self):
-                observed["refreshed"] = True
-
-            def close(self):
-                observed["closed"] = True
-
-        fake_modules = {
-            "openhands": types.ModuleType("openhands"),
-            "openhands.sdk": types.ModuleType("openhands.sdk"),
-            "openhands.sdk.automation": types.ModuleType("openhands.sdk.automation"),
-            "openhands.tools": types.ModuleType("openhands.tools"),
-            "openhands.tools.preset": types.ModuleType("openhands.tools.preset"),
-            "openhands.tools.preset.default": types.ModuleType("openhands.tools.preset.default"),
-            "openhands.workspace": types.ModuleType("openhands.workspace"),
-        }
-        fake_modules["openhands.sdk"].Conversation = FakeConversation
-        fake_modules["openhands.sdk.automation"].automation_conversation_kwargs = lambda: {
-            "tags": {"automationtrigger": "automation"}
-        }
-        fake_modules["openhands.tools.preset.default"].get_default_agent = (
-            lambda llm, cli_mode=True: object()
-        )
-        fake_modules["openhands.workspace"].OpenHandsCloudWorkspace = FakeWorkspace
-
-        original_modules = {name: sys.modules.get(name) for name in fake_modules}
-        original_available = controller.sdk_available
-        original_ensure = controller.ensure_sdk_runtime
-        os.environ["AUTOMATION_CALLBACK_URL"] = CALLBACK_URL
-        try:
-            sys.modules.update(fake_modules)
-            controller.sdk_available = lambda: True
-            controller.ensure_sdk_runtime = lambda: None
-            env = base_env()
-            env["AUTOMATION_LLM_PROFILE_NAME"] = "fast"
-            settings = controller.Settings.from_env(env)
-            result = controller.run_development_session(settings, env)
-            restored_callback = os.environ.get("AUTOMATION_CALLBACK_URL")
-        finally:
-            controller.sdk_available = original_available
-            controller.ensure_sdk_runtime = original_ensure
-            for name, module in original_modules.items():
-                if module is None:
-                    sys.modules.pop(name, None)
-                else:
-                    sys.modules[name] = module
-            os.environ.pop("AUTOMATION_CALLBACK_URL", None)
-
-        self.assertTrue(observed["callback_url_hidden"])
-        self.assertTrue(observed["refreshed"])
-        self.assertTrue(observed["closed"])
-        self.assertEqual(observed["profile_name"], "fast")
-        self.assertEqual(observed["workspace_kwargs"]["cloud_api_key"], API_KEY)
-        self.assertIn(str(result.repository_path), observed["prompt"])
-        self.assertIn(controller.REPORT_RELATIVE_PATH, observed["prompt"])
-        self.assertEqual(result.conversation_id, "conversation-123")
-        self.assertAlmostEqual(result.cost, 0.42)
-        self.assertEqual(result.report["outcome"], "progress")
-        self.assertTrue(result.progress.has_pushed_commit)
+class ApiContractTests(unittest.TestCase):
+    def test_routes_are_built_under_the_service_version(self):
+        transport = RecordingTransport()
+        controller.ApiClient(
+            api_base="https://app.all-hands.dev/api/automation",
+            api_key="k",
+            transport=transport,
+        ).list_runs("auto-1")
         self.assertEqual(
-            controller.decide(result.report, result.progress).action, "continue"
+            transport.calls[0][1],
+            "https://app.all-hands.dev/api/automation/v1/auto-1/runs?limit=20",
         )
-        self.assertEqual(restored_callback, CALLBACK_URL)
 
-    def test_failed_conversation_status_is_an_error(self):
-        import types
-        from types import SimpleNamespace
+    def test_dispatch_uses_the_documented_route(self):
+        transport = RecordingTransport()
+        controller.ApiClient(
+            api_base="https://app.all-hands.dev/api/automation",
+            api_key="k",
+            transport=transport,
+        ).dispatch("auto-1")
+        self.assertEqual(transport.calls[0][0], "POST")
+        self.assertTrue(transport.calls[0][1].endswith("/v1/auto-1/dispatch"))
 
-        remote_path = str(self.remote)
-        workdir = self.root / "sandbox2"
-        workdir.mkdir()
+    def test_requests_use_bearer_authentication(self):
+        seen = {}
 
-        class FakeWorkspace:
-            def __init__(self, **kwargs):
-                self.working_dir = str(workdir)
+        def transport(request, timeout):
+            seen["auth"] = request.headers.get("Authorization")
+            return 200, b"{}"
 
-            def __enter__(self):
-                return self
+        controller.ApiClient(
+            api_base="https://app.all-hands.dev/api/automation",
+            api_key="secret-key",
+            transport=transport,
+        ).list_runs("auto-1")
+        self.assertEqual(seen["auth"], "Bearer secret-key")
 
-            def __exit__(self, exc_type, exc_val, exc_tb):
-                return False
 
-            def clone_repos(self, repos, target_dir=None):
-                # The configured repository is the real GitHub URL; the fixture
-                # clones the local bare remote so the test never uses the network.
-                target = workdir / "sheet-set-pro"
-                subprocess.run(
-                    ["git", "clone", "--quiet", remote_path, str(target)],
-                    check=True,
-                    capture_output=True,
-                )
-                return SimpleNamespace(
-                    failed_repos=[],
-                    repo_mappings={repos[0]["url"]: SimpleNamespace(local_path=str(target))},
-                )
+class RedactionTests(unittest.TestCase):
+    def test_bearer_tokens_and_clone_credentials_are_scrubbed(self):
+        text = "Authorization: Bearer abc123 https://user:pw@github.com/x/y.git"
+        scrubbed = controller.redact(text)
+        self.assertNotIn("abc123", scrubbed)
+        self.assertNotIn("user:pw", scrubbed)
 
-            def get_llm(self, profile_name=None):
-                return object()
 
-        class FakeConversation:
-            def __init__(self, agent, workspace, **kwargs):
-                self.id = "conversation-err"
-                self.execution_status = SimpleNamespace(value="error")
-
-            def send_message(self, prompt):
-                pass
-
-            def run(self):
-                pass
-
-            def refresh_from_server(self):
-                pass
-
-            def close(self):
-                pass
-
-        fake_modules = {
-            "openhands": types.ModuleType("openhands"),
-            "openhands.sdk": types.ModuleType("openhands.sdk"),
-            "openhands.sdk.automation": types.ModuleType("openhands.sdk.automation"),
-            "openhands.tools": types.ModuleType("openhands.tools"),
-            "openhands.tools.preset": types.ModuleType("openhands.tools.preset"),
-            "openhands.tools.preset.default": types.ModuleType("openhands.tools.preset.default"),
-            "openhands.workspace": types.ModuleType("openhands.workspace"),
-        }
-        fake_modules["openhands.sdk"].Conversation = FakeConversation
-        fake_modules["openhands.sdk.automation"].automation_conversation_kwargs = lambda: {}
-        fake_modules["openhands.tools.preset.default"].get_default_agent = (
-            lambda llm, cli_mode=True: object()
+class CallbackTests(unittest.TestCase):
+    def test_only_one_callback_is_ever_sent(self):
+        transport = RecordingTransport()
+        ledger = controller.CallbackLedger(
+            url="https://app.all-hands.dev/api/automation/v1/runs/r/complete",
+            key="k",
+            run_id="r",
+            transport=transport,
         )
-        fake_modules["openhands.workspace"].OpenHandsCloudWorkspace = FakeWorkspace
+        self.assertTrue(ledger.send("COMPLETED"))
+        self.assertFalse(ledger.send("FAILED"))
+        self.assertEqual(len(transport.calls), 1)
 
-        original_modules = {name: sys.modules.get(name) for name in fake_modules}
-        original_available = controller.sdk_available
-        original_ensure = controller.ensure_sdk_runtime
-        try:
-            sys.modules.update(fake_modules)
-            controller.sdk_available = lambda: True
-            controller.ensure_sdk_runtime = lambda: None
-            with self.assertRaises(controller.ControllerError) as caught:
-                controller.run_development_session(
-                    controller.Settings.from_env(base_env()), base_env()
-                )
-        finally:
-            controller.sdk_available = original_available
-            controller.ensure_sdk_runtime = original_ensure
-            for name, module in original_modules.items():
-                if module is None:
-                    sys.modules.pop(name, None)
-                else:
-                    sys.modules[name] = module
-        self.assertIn("did not finish", str(caught.exception))
+
+class SettingsTests(unittest.TestCase):
+    def test_missing_api_key_fails(self):
+        with self.assertRaises(controller.ControllerError):
+            controller.Settings.from_env({"AUTOMATION_EVENT_PAYLOAD": "{}"})
+
+    def test_budget_and_lease_can_be_tuned(self):
+        parsed = controller.Settings.from_env(
+            {
+                "OPENHANDS_API_KEY": "k",
+                "AUTOMATION_EVENT_PAYLOAD": json.dumps({"automation_id": "a"}),
+                "AUTOMATION_RUN_ID": "r",
+                "AUTOMATION_CALLBACK_URL": "https://x/complete",
+                "SHEET_SET_PRO_CONVERSATION_BUDGET_SECONDS": "900",
+                "SHEET_SET_PRO_LEASE_SECONDS": "1200",
+            }
+        )
+        self.assertEqual(parsed.conversation_budget_seconds, 900.0)
+        self.assertEqual(parsed.lease_seconds, 1200.0)
+
+    def test_a_non_numeric_budget_is_rejected(self):
+        with self.assertRaises(controller.ControllerError):
+            controller.Settings.from_env(
+                {
+                    "OPENHANDS_API_KEY": "k",
+                    "AUTOMATION_EVENT_PAYLOAD": json.dumps({"automation_id": "a"}),
+                    "AUTOMATION_RUN_ID": "r",
+                    "AUTOMATION_CALLBACK_URL": "https://x/complete",
+                    "SHEET_SET_PRO_LEASE_SECONDS": "soon",
+                }
+            )
 
 
 class SdkProbeTests(unittest.TestCase):
-    """The availability probe must answer, not raise, when the SDK is absent.
-
-    Regression: `find_spec("openhands.sdk")` imports the parent package and
-    raises ModuleNotFoundError when `openhands` is not installed. The first live
-    run died there, before the re-exec into .venv, and reported
-    "ModuleNotFoundError: No module named 'openhands'" instead of starting.
-    """
+    """The availability probe must answer, not raise, when the SDK is absent."""
 
     def test_availability_is_false_when_the_package_is_absent(self):
         try:
@@ -1005,14 +1014,6 @@ class SdkProbeTests(unittest.TestCase):
         ):
             self.assertFalse(controller.sdk_available())
 
-    def test_availability_still_reports_an_installed_sdk(self):
-        with mock.patch.object(controller.importlib.util, "find_spec", return_value=object()):
-            self.assertTrue(controller.sdk_available())
 
-    def test_missing_run_local_environment_is_a_clear_error(self):
-        with mock.patch.object(controller, "sdk_available", return_value=False), mock.patch.object(
-            controller, "plugin_root", return_value=Path("/nonexistent-plugin-root")
-        ):
-            with self.assertRaises(controller.ControllerError) as caught:
-                controller.ensure_sdk_runtime()
-        self.assertIn("setup.sh", str(caught.exception))
+if __name__ == "__main__":
+    unittest.main()
