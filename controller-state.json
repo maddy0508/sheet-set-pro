@@ -1,12 +1,12 @@
 {
-  "branch": "openhands/autonomous-dev",
+  "branch": "openhands/layout-revision-integrity",
   "consecutive_failures": 0,
   "conversation_id": "651b8a73-0770-4a02-bf20-9e22faee7dce",
   "last_outcome": "progress",
   "last_run_id": "d1cf5218-cda0-4c17-aa55-674b008fde6c",
   "lease_expires_at": "",
   "lease_run_id": "",
-  "next_task": "Bind each layout calculation snapshot to the exact roof revision it was computed from and gate manufacturing release on the newest authoritative snapshot matching the current geometry.",
+  "next_task": "Record a manufacturing release: when an order is exported, store the roof geometry revision and the calculation snapshot it was released against, so the question 'which roof shape were these sheets cut to?' is answerable from the record. Stamp SupplierExport with geometryRevisionId and calcSnapshotId, show them in the export list, and keep the release check as the only way to write one.",
   "repo_path": "/workspace/project/sheet-set-pro",
   "runs": [
     {
