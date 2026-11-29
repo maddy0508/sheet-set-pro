@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { evaluateApproval, geometryApprovalFingerprint } from './approval';
+import { evaluateApproval, geometryApprovalFingerprint, releaseBlocker } from './approval';
 import { EMPTY_CATALOGUE, orderGradeBlockers } from './validation';
 import type { PlaneGeometry } from './types';
 import type { Job } from '@/data/types';
@@ -91,6 +91,29 @@ describe('operator approval state', () => {
     const result = evaluateApproval(record, [plane()]);
     expect(result.state).toBe('STALE');
     if (result.state === 'STALE') expect(result.reason).toMatch(/before approvals were tied/);
+  });
+});
+
+describe('commercial release gate', () => {
+  const approved = (planes: PlaneGeometry[]) =>
+    job({
+      operatorApproved: true,
+      operatorApprovedAt: '2026-11-02T03:04:05.000Z',
+      operatorApprovedFingerprint: geometryApprovalFingerprint(planes),
+    });
+
+  it('refuses to release a quote before the operator approves the geometry', () => {
+    expect(releaseBlocker(job(), [plane()])).toMatch(/approval has not been recorded/);
+  });
+
+  it('refuses to release a quote for geometry edited after approval', () => {
+    const planes = [plane()];
+    expect(releaseBlocker(approved(planes), [plane({ lengthMm: 4900 })])).toMatch(/changed after the operator approved/);
+  });
+
+  it('releases the quote for the exact geometry the operator approved', () => {
+    const planes = [plane()];
+    expect(releaseBlocker(approved(planes), planes)).toBeNull();
   });
 });
 

@@ -67,6 +67,7 @@ export function CommercialTab({ job, computation, profile }: JobTabProps) {
   const gstCents = allTotals.gstCents;
 
   const catalogueVerified = profile?.verificationState === 'VERIFIED';
+  const quoteBlocker = computation.approval.state === 'CURRENT' ? null : computation.approval.reason;
   const saveQuotePdf = (quoteId: string) => {
     const quote = quotes.find((candidate) => candidate.id === quoteId);
     if (!quote) return;
@@ -173,12 +174,18 @@ export function CommercialTab({ job, computation, profile }: JobTabProps) {
                 <div className="small muted">
                   Revision {latestEstimate.revision} · {formatCents(latestEstimate.totals.totalCents)}
                 </div>
+                {quoteBlocker && (
+                  <Notice tone={computation.approval.state === 'STALE' ? 'warn' : 'info'} icon={<IconAlert />}>
+                    <strong>Quote release is locked.</strong> {quoteBlocker}
+                  </Notice>
+                )}
                 <Field label="Valid until">
                   <UnitInput unit="" value={validUntil} onChange={(e) => setValidUntil(e.target.value)} />
                 </Field>
                 <button
                   type="button"
                   className="btn btn-primary"
+                  disabled={Boolean(quoteBlocker)}
                   onClick={() => {
                     const result = actions.issueQuote(job.id, latestEstimate.id, validUntil);
                     setIssueError(result.ok ? '' : (result.message ?? 'The quote was not issued.'));

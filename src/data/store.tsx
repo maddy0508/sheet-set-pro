@@ -24,7 +24,7 @@ import { loadWorkspace, persistStateChange } from './remote';
 import { computeTotals } from '@/domain/pricing';
 import { checkAllocation, checkInvoiceVoid, checkPaymentAmount, decideGst } from '@/domain/commercial';
 import { fingerprint } from '@/domain/units';
-import { geometryApprovalFingerprint } from '@/domain/approval';
+import { geometryApprovalFingerprint, releaseBlocker } from '@/domain/approval';
 import { planRunMm } from '@/domain/roof3d';
 import { captureInvoiceSnapshot, captureQuoteSnapshot } from '@/lib/document';
 import type { EvidenceKind, FlashingKind, MeasurementGrade, SourceType } from '@/domain/types';
@@ -537,6 +537,14 @@ export function AppStoreProvider({ children }: { children: ReactNode }) {
       issueQuote: (jobId, estimateId, validUntil) => {
         const current = stateRef.current;
         if (!current.estimates.some((e) => e.id === estimateId)) return { ok: false, message: 'Estimate not found.' };
+        const job = current.jobs.find((j) => j.id === jobId);
+        if (!job) return { ok: false, message: 'Job not found.' };
+        // A quote is a commercial release of the geometry it was priced from.
+        const approvalBlocker = releaseBlocker(
+          job,
+          current.planes.filter((plane) => plane.jobId === jobId),
+        );
+        if (approvalBlocker) return { ok: false, message: approvalBlocker };
         const gst = decideGst(current.company);
         if (!gst.ok) return { ok: false, message: gst.message };
         const gstApplied = gst.applied;

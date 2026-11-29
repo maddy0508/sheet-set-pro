@@ -50,7 +50,8 @@ npm run typecheck
   AI-assisted evidence can never be.
 - **Approval covers a revision, not a job.** Operator approval carries the fingerprint of the roof
   geometry it was given for. Editing a plane afterwards leaves the approval visibly stale until the
-  operator reviews and approves the new revision.
+  operator reviews and approves the new revision, and no quote or supplier order can be released
+  against a stale revision.
 - **Failures are explicit.** Missing rules produce named codes and excluded lines, never zeros.
 
 ## Storage

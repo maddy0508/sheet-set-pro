@@ -35,6 +35,16 @@ export function geometryApprovalFingerprint(planes: readonly PlaneGeometry[]): s
   return fingerprint({ schema: 'ssp.geometry-approval/1', planes: canonical });
 }
 
+/**
+ * A quote or supplier order releases one roof revision commercially. It is only
+ * permitted while the operator's approval still covers the geometry on screen.
+ * Returns the operator-readable reason when release is blocked, otherwise null.
+ */
+export function releaseBlocker(record: ApprovalRecord, planes: readonly PlaneGeometry[]): string | null {
+  const approval = evaluateApproval(record, planes);
+  return approval.state === 'CURRENT' ? null : approval.reason;
+}
+
 export function evaluateApproval(record: ApprovalRecord, planes: readonly PlaneGeometry[]): ApprovalState {
   const current = geometryApprovalFingerprint(planes);
 
