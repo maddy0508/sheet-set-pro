@@ -51,8 +51,8 @@ npm run typecheck
 - **Approval covers a revision, not a job.** Operator approval carries the fingerprint of the roof
   geometry it was given for. Editing a plane afterwards leaves the approval visibly stale until the
   operator reviews and approves the new revision, and no quote or supplier order can be released
-  against a stale revision. Issued quotes carry the same fingerprint, so an invoice cannot be
-  drafted or issued from a quote whose priced revision no longer matches the roof.
+  against a stale revision. Issued quotes carry the same fingerprint, so a quote whose priced revision
+  no longer matches the roof cannot be accepted, drafted into an invoice, or issued.
 - **Failures are explicit.** Missing rules produce named codes and excluded lines, never zeros.
 
 ## Storage

@@ -151,6 +151,18 @@ describe('quote geometry stamp', () => {
   });
 });
 
+describe('quote acceptance gate', () => {
+  it('accepts a quote that still describes the roof', () => {
+    const planes = [plane()];
+    expect(quoteReleaseBlocker({ geometryFingerprint: geometryApprovalFingerprint(planes) }, planes)).toBeNull();
+  });
+
+  it('refuses to accept a quote priced from an older roof revision', () => {
+    const quote = { geometryFingerprint: geometryApprovalFingerprint([plane()]) };
+    expect(quoteReleaseBlocker(quote, [plane({ lengthMm: 4900 })])).toMatch(/before accepting or invoicing/);
+  });
+});
+
 describe('approval in the order-grade gate', () => {
   it('reports the specific approval problem instead of the generic one', () => {
     const blockers = orderGradeBlockers([], EMPTY_CATALOGUE, 0, false, 'Approval is stale.');

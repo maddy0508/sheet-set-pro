@@ -24,6 +24,7 @@ export function CommercialTab({ job, planes, computation, profile }: JobTabProps
   const [pdfError, setPdfError] = useState('');
   const [pdfNotice, setPdfNotice] = useState('');
   const [issueError, setIssueError] = useState('');
+  const [quoteActionError, setQuoteActionError] = useState('');
   const [previewQuoteId, setPreviewQuoteId] = useState<string | null>(null);
   const [validUntil, setValidUntil] = useState(() => {
     const date = new Date();
@@ -103,6 +104,12 @@ export function CommercialTab({ job, planes, computation, profile }: JobTabProps
         <Notice tone="warn" icon={<IconAlert />}>
           GST registration is not confirmed, so quotes and invoices are produced without GST. Confirm the business tax
           status in <strong>Settings</strong> before issuing a tax document.
+        </Notice>
+      )}
+
+      {quoteActionError && (
+        <Notice tone="warn" icon={<IconAlert />}>
+          {quoteActionError}
         </Notice>
       )}
 
@@ -320,10 +327,25 @@ export function CommercialTab({ job, planes, computation, profile }: JobTabProps
                       </button>
                       {quote.status === 'issued' && (
                         <>
-                          <button type="button" className="btn btn-ghost btn-sm" onClick={() => actions.setQuoteStatus(quote.id, 'accepted')}>
+                          <button
+                            type="button"
+                            className="btn btn-ghost btn-sm"
+                            title={quoteStates.get(quote.id)?.reason}
+                            onClick={() => {
+                              const result = actions.setQuoteStatus(quote.id, 'accepted');
+                              setQuoteActionError(result.ok ? '' : result.message ?? 'The quote was not accepted.');
+                            }}
+                          >
                             Accept
                           </button>
-                          <button type="button" className="btn btn-ghost btn-sm" onClick={() => actions.setQuoteStatus(quote.id, 'declined')}>
+                          <button
+                            type="button"
+                            className="btn btn-ghost btn-sm"
+                            onClick={() => {
+                              const result = actions.setQuoteStatus(quote.id, 'declined');
+                              setQuoteActionError(result.ok ? '' : result.message ?? 'The quote was not declined.');
+                            }}
+                          >
                             Decline
                           </button>
                         </>

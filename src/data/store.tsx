@@ -100,7 +100,7 @@ export type Actions = {
   saveProfile: (profile: CatalogueProfile) => void;
   saveEstimate: (jobId: string, lines: DocLine[], marginBp: number, labourCents: number) => Estimate;
   issueQuote: (jobId: string, estimateId: string, validUntil: string | null) => { ok: boolean; message?: string };
-  setQuoteStatus: (quoteId: string, status: Quote['status']) => void;
+  setQuoteStatus: (quoteId: string, status: Quote['status']) => { ok: boolean; message?: string };
   createInvoice: (jobId: string, quoteId: string | null) => { ok: boolean; message?: string };
   issueInvoice: (invoiceId: string) => { ok: boolean; message?: string };
   voidInvoice: (invoiceId: string, reason: string) => { ok: boolean; message?: string };
@@ -595,7 +595,16 @@ export function AppStoreProvider({ children }: { children: ReactNode }) {
         return { ok: true };
       },
 
-      setQuoteStatus: (quoteId, status) =>
+      setQuoteStatus: (quoteId, status) => {
+        const current = stateRef.current;
+        const quote = current.quotes.find((q) => q.id === quoteId);
+        if (!quote || quote.status === 'draft') {
+          return { ok: false, message: 'Only issued quotes can be accepted or declined.' };
+        }
+        if (status === 'accepted') {
+          const blocker = quoteReleaseBlocker(quote, current.planes.filter((plane) => plane.jobId === quote.jobId));
+          if (blocker) return { ok: false, message: blocker };
+        }
         commit((prev) => {
           const quote = prev.quotes.find((q) => q.id === quoteId);
           if (!quote || quote.status === 'draft') return prev;
@@ -607,7 +616,9 @@ export function AppStoreProvider({ children }: { children: ReactNode }) {
             ),
             activity: withActivity(prev, `quote.${status}`, 'quote', quoteId, `Quote ${quote.number} ${status}.`),
           };
-        }),
+        });
+        return { ok: true };
+      },
 
       createInvoice: (jobId, quoteId) => {
         const current = stateRef.current;
