@@ -9,6 +9,7 @@ import type { LayoutResult } from '@/domain/layout';
 import { LAYOUT_RULE_VERSION, computeLayout } from '@/domain/layout';
 import { degToMicro } from '@/domain/units';
 import { DEFAULT_GUTTER_OVERHANG_MM, planesWithOverhang, resolveOverhangMm } from '@/domain/overhang';
+import { checkRelease, type ReleaseInputs } from '@/domain/release';
 export { DEFAULT_GUTTER_OVERHANG_MM, resolveOverhangMm, planesWithOverhang };
 
 export function profileToContext(profile: CatalogueProfile | null): CatalogueContext {
@@ -77,8 +78,10 @@ export function computeJob(params: {
   flashings: Flashing[];
   measurements: Measurement[];
   profile: CatalogueProfile | null;
+  /** The calculation-versus-geometry relationship release will be judged on. */
+  release: ReleaseInputs;
 }): JobComputation {
-  const { job, planes, flashings, measurements, profile } = params;
+  const { job, planes, flashings, measurements, profile, release } = params;
   const context = profileToContext(profile);
   const gutterOverhangMm = job.gutterOverhangMm ?? DEFAULT_GUTTER_OVERHANG_MM;
   const sheeted = planesWithOverhang(planes, gutterOverhangMm);
@@ -112,6 +115,9 @@ export function computeJob(params: {
     gutterOverhangMm,
     ruleVersion: LAYOUT_RULE_VERSION,
     verifiedControlDimensions,
-    orderBlockers: orderGradeBlockers(sheeted, context, verifiedControlDimensions, job.operatorApproved),
+    orderBlockers: [
+      ...orderGradeBlockers(sheeted, context, verifiedControlDimensions, job.operatorApproved),
+      ...checkRelease(release).blockers,
+    ],
   };
 }

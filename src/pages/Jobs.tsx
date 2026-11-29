@@ -8,6 +8,7 @@ import { formatAreaM2 } from '@/domain/units';
 import { computeJob } from '@/lib/jobCalc';
 import { Card, EmptyState, Field, JobStatusBadge, Modal, PageHead, SelectInput, SourceBadge, TextArea, TextInput, Badge, UnitInput } from '@/ui';
 import { IconPlus } from '@/ui/icons';
+import { releaseInputsFor } from '@/domain/release';
 
 const STATUSES: { value: JobStatus | 'all'; label: string }[] = [
   { value: 'all', label: 'All statuses' },
@@ -190,6 +191,7 @@ export function Jobs() {
                     flashings: state.flashings.filter((f) => f.jobId === job.id),
                     measurements: state.measurements.filter((m) => m.jobId === job.id),
                     profile: state.catalogue.find((p) => p.id === job.profileId) ?? null,
+                    release: releaseInputsFor(state, job.id),
                   });
                   return (
                     <tr key={job.id} className="row-clickable" onClick={() => navigate(`/jobs/${job.id}`)}>
