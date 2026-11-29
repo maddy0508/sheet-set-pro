@@ -3,9 +3,9 @@
   "consecutive_failures": 0,
   "conversation_id": "651b8a73-0770-4a02-bf20-9e22faee7dce",
   "last_outcome": "complete",
-  "last_run_id": "6088e91f-26e4-489a-b9d1-853252790ce7",
-  "lease_expires_at": "",
-  "lease_run_id": "",
+  "last_run_id": "54699cee-550e-4fc2-92a7-614c7e95f25b",
+  "lease_expires_at": "2026-11-29T14:03:45Z",
+  "lease_run_id": "54699cee-550e-4fc2-92a7-614c7e95f25b",
   "next_task": "Let the operator supersede a stale draft invoice with a fresh draft from the current quote while preserving the old draft immutably on record.",
   "repo_path": "/workspace/project/sheet-set-pro",
   "runs": [
@@ -100,5 +100,5 @@
   ],
   "sandbox_id": "18YrsXHfQ6K3eR9j8dqDG5",
   "schema": 1,
-  "updated_at": "2026-11-29T13:18:21Z"
+  "updated_at": "2026-11-29T13:18:49Z"
 }
