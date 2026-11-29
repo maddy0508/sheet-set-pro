@@ -3,9 +3,9 @@
   "consecutive_failures": 0,
   "conversation_id": "651b8a73-0770-4a02-bf20-9e22faee7dce",
   "last_outcome": "complete",
-  "last_run_id": "2d9023e9-62ab-4a7a-83e0-fb3707deeabc",
-  "lease_expires_at": "",
-  "lease_run_id": "",
+  "last_run_id": "6088e91f-26e4-489a-b9d1-853252790ce7",
+  "lease_expires_at": "2026-11-29T13:57:50Z",
+  "lease_run_id": "6088e91f-26e4-489a-b9d1-853252790ce7",
   "next_task": "Stamp invoices with the source quote's geometry fingerprint, surface a stale-revision warning, and refuse invoice issue when the billed revision no longer matches the roof.",
   "repo_path": "/workspace/project/sheet-set-pro",
   "runs": [
@@ -89,5 +89,5 @@
   ],
   "sandbox_id": "18YrsXHfQ6K3eR9j8dqDG5",
   "schema": 1,
-  "updated_at": "2026-11-29T13:12:24Z"
+  "updated_at": "2026-11-29T13:12:53Z"
 }
