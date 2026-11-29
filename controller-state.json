@@ -1,12 +1,12 @@
 {
-  "branch": "openhands/layout-revision-integrity",
+  "branch": "openhands/release-integrity",
   "consecutive_failures": 0,
   "conversation_id": "651b8a73-0770-4a02-bf20-9e22faee7dce",
   "last_outcome": "progress",
   "last_run_id": "d1cf5218-cda0-4c17-aa55-674b008fde6c",
   "lease_expires_at": "",
   "lease_run_id": "",
-  "next_task": "Record a manufacturing release: when an order is exported, store the roof geometry revision and the calculation snapshot it was released against, so the question 'which roof shape were these sheets cut to?' is answerable from the record. Stamp SupplierExport with geometryRevisionId and calcSnapshotId, show them in the export list, and keep the release check as the only way to write one.",
+  "next_task": "Awaiting owner decision \u2014 do not implement. Two tasks are queued behind it: (1) remove supplier-order functionality from the #9 lineage (src/domain/supplier.ts, src/lib/supplierPdf.ts, supabase/migrations/20261127160000_supplier_orders.sql and ~211 references in src/), either by rewriting the stack or by a dedicated deletion PR after #9\u2013#15 merge; (2) a neutral ManufacturingRelease record (job id, geometry revision id, calc snapshot id, geometry fingerprint, calc input/output fingerprints, engine version, released_at, output format and immutable output reference) written only through checkRelease. The design is reported in PR #23; both need explicit owner approval before any code.",
   "repo_path": "/workspace/project/sheet-set-pro",
   "runs": [
     {
@@ -122,5 +122,5 @@
   ],
   "sandbox_id": "18YrsXHfQ6K3eR9j8dqDG5",
   "schema": 1,
-  "updated_at": "2026-11-29T22:05:00Z"
+  "updated_at": "2026-11-29T22:35:00Z"
 }
