@@ -143,6 +143,7 @@ export function orderGradeBlockers(
   catalogue: CatalogueContext,
   verifiedControlDimensions: number,
   operatorApproved: boolean,
+  approvalReason?: string,
 ): string[] {
   const blockers: string[] = [];
   if (planes.length === 0) blockers.push('No roof geometry captured.');
@@ -152,6 +153,6 @@ export function orderGradeBlockers(
   if (catalogue.maxLengthMm === null) blockers.push('Maximum sheet length is missing.');
   if (!catalogue.hasLapRule) blockers.push('Lap rule is missing.');
   if (verifiedControlDimensions === 0) blockers.push('No verified control dimensions.');
-  if (!operatorApproved) blockers.push('Operator approval has not been recorded.');
+  if (!operatorApproved) blockers.push(approvalReason ?? 'Operator approval has not been recorded.');
   return blockers;
 }

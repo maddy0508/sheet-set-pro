@@ -42,6 +42,8 @@ const job: Job = {
   profileId: 'cat-syn-1',
   crsEpsg: 7855,
   operatorApproved: false,
+  operatorApprovedAt: null,
+  operatorApprovedFingerprint: null,
   createdAt: stamp,
   updatedAt: stamp,
 };
@@ -62,6 +64,7 @@ const quote: Quote = {
   issuedAt: stamp,
   validUntil: '2026-12-26',
   fingerprint: 'fp-quote-1',
+  geometryFingerprint: '0123456789abcdef',
   snapshot: null,
   createdAt: stamp,
 };
@@ -80,6 +83,8 @@ const invoice: Invoice = {
   dueDate: '2026-12-10T00:00:00.000Z',
   voidReason: null,
   fingerprint: 'fp-invoice-1',
+  geometryFingerprint: quote.geometryFingerprint,
+  supersededByInvoiceId: null,
   snapshot: null,
   createdAt: stamp,
 };
@@ -116,6 +121,8 @@ const atomicJob = (id: string, customerId: string, jobNumber: string): Job => ({
   profileId: null,
   crsEpsg: null,
   operatorApproved: false,
+  operatorApprovedAt: null,
+  operatorApprovedFingerprint: null,
   createdAt: stamp,
   updatedAt: stamp,
 });
@@ -202,7 +209,9 @@ run('persistence over the real API', () => {
     expect(reloaded.invoices).toHaveLength(1);
     expect(reloaded.quotes[0].totals).toEqual(quote.totals);
     expect(reloaded.quotes[0].lines).toEqual(quote.lines);
+    expect(reloaded.quotes[0].geometryFingerprint).toBe(quote.geometryFingerprint);
     expect(reloaded.invoices[0].totals).toEqual(invoice.totals);
+    expect(reloaded.invoices[0].geometryFingerprint).toBe(invoice.geometryFingerprint);
     expect(reloaded.measurements[0].valueMm).toBe(3600);
     expect(reloaded.measurements[0].grade).toBe('ORDER_GRADE');
 

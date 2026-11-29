@@ -53,6 +53,8 @@ const job: Job = {
   profileId: 'cat-syn-1',
   crsEpsg: 7855,
   operatorApproved: false,
+  operatorApprovedAt: null,
+  operatorApprovedFingerprint: null,
   createdAt: '2026-11-01T00:00:00.000Z',
   updatedAt: '2026-11-01T00:00:00.000Z',
 };
@@ -91,6 +93,7 @@ const draftQuote: Quote = {
   issuedAt: '2026-11-20T02:15:00.000Z',
   validUntil: '2026-12-20',
   fingerprint: '',
+  geometryFingerprint: '0123456789abcdef',
   snapshot: null,
   createdAt: '2026-11-20T02:15:00.000Z',
 };
@@ -109,6 +112,8 @@ const draftInvoice: Invoice = {
   dueDate: '2026-12-09T02:15:00.000Z',
   voidReason: null,
   fingerprint: '',
+  geometryFingerprint: '0123456789abcdef',
+  supersededByInvoiceId: null,
   snapshot: null,
   createdAt: '2026-11-25T02:15:00.000Z',
 };
@@ -230,7 +235,7 @@ describe('commercial documents', () => {
       catalogueVerified: false,
       balanceCents: 0,
     });
-    expect(doc.status).toEqual({ status: 'voided', voidReason: 'Wrong site address' });
+    expect(doc.status).toEqual({ status: 'voided', voidReason: 'Wrong site address', supersededByInvoiceId: null });
     expect(doc.notes.join(' ')).not.toContain('voided');
     expect(documentFingerprint(doc)).toBe(invoice.snapshot?.fingerprint);
     expect(verifyDocument(doc)).toBe(true);

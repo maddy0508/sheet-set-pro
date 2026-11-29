@@ -3,6 +3,7 @@ import { useStore } from '@/data/store';
 import { computeJob } from '@/lib/jobCalc';
 import { jobCosting } from '@/lib/costing';
 import { formatAreaM2, formatCents } from '@/domain/units';
+import { staleOpenQuotes } from '@/domain/approval';
 import { Card, EmptyState, JobStatusBadge, PageHead, Stat, Badge, Notice } from '@/ui';
 import { IconAlert, IconArrowRight, IconPlus, IconSpark } from '@/ui/icons';
 
@@ -39,16 +40,26 @@ export function Dashboard() {
 
   const attention = activeJobs
     .map((job) => {
+      const planes = state.planes.filter((p) => p.jobId === job.id);
       const computation = computeJob({
         job,
-        planes: state.planes.filter((p) => p.jobId === job.id),
+        planes,
         flashings: state.flashings.filter((f) => f.jobId === job.id),
         measurements: state.measurements.filter((m) => m.jobId === job.id),
         profile: state.catalogue.find((p) => p.id === job.profileId) ?? null,
       });
-      return { job, blocking: computation.blockingCount, unknowns: computation.bom.warnings.length + computation.orderBlockers.length };
+      const staleQuotes = staleOpenQuotes(
+        state.quotes.filter((q) => q.jobId === job.id),
+        planes,
+      );
+      return {
+        job,
+        blocking: computation.blockingCount,
+        unknowns: computation.bom.warnings.length + computation.orderBlockers.length,
+        staleQuotes,
+      };
     })
-    .filter((row) => row.blocking > 0 || row.unknowns > 0);
+    .filter((row) => row.blocking > 0 || row.unknowns > 0 || row.staleQuotes.length > 0);
 
   const profitability = state.jobs
     .map((job) => {
@@ -209,14 +220,14 @@ export function Dashboard() {
             )}
           </Card>
 
-          <Card title="Needs attention" subtitle="Jobs with blocking conditions or unresolved unknowns">
+          <Card title="Needs attention" subtitle="Jobs with blocking conditions, unresolved unknowns or quotes priced from an older roof revision">
             {attention.length === 0 ? (
               <div className="small muted" style={{ padding: '4px 0 2px' }}>
                 Nothing is blocking. Jobs that develop blocking geometry or missing specifications appear here.
               </div>
             ) : (
               <div className="grid" style={{ gap: 9 }}>
-                {attention.slice(0, 6).map(({ job, blocking, unknowns }) => (
+                {attention.slice(0, 6).map(({ job, blocking, unknowns, staleQuotes }) => (
                   <div
                     key={job.id}
                     style={{ display: 'flex', alignItems: 'center', gap: 12, cursor: 'pointer' }}
@@ -227,9 +238,30 @@ export function Dashboard() {
                       <div className="cell-sub">
                         {blocking > 0 ? `${blocking} blocking check${blocking === 1 ? '' : 's'}` : 'No blocking checks'}
                         {unknowns > 0 ? ` · ${unknowns} unresolved item${unknowns === 1 ? '' : 's'}` : ''}
+                        {staleQuotes.length > 0
+                          ? ` · ${staleQuotes.length} quote${staleQuotes.length === 1 ? ' needs' : 's need'} re-pricing`
+                          : ''}
                       </div>
                     </div>
-                    {blocking > 0 ? <Badge tone="danger">Blocked</Badge> : <Badge tone="warn">Review</Badge>}
+                    {staleQuotes.length > 0 && (
+                      <button
+                        type="button"
+                        className="btn btn-ghost btn-sm"
+                        onClick={(event) => {
+                          event.stopPropagation();
+                          navigate(`/jobs/${job.id}?tab=commercial`);
+                        }}
+                      >
+                        Re-price
+                      </button>
+                    )}
+                    {blocking > 0 ? (
+                      <Badge tone="danger">Blocked</Badge>
+                    ) : staleQuotes.length > 0 ? (
+                      <Badge tone="warn">Re-price</Badge>
+                    ) : (
+                      <Badge tone="warn">Review</Badge>
+                    )}
                   </div>
                 ))}
               </div>

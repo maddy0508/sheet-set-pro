@@ -55,6 +55,10 @@ export type Job = {
   profileId: Id | null;
   crsEpsg: number | null;
   operatorApproved: boolean;
+  /** When the approval was recorded; null when never approved. */
+  operatorApprovedAt: string | null;
+  /** Fingerprint of the roof geometry the operator approved. */
+  operatorApprovedFingerprint: string | null;
   createdAt: string;
   updatedAt: string;
 };
@@ -189,12 +193,15 @@ export type Quote = {
   issuedAt: string | null;
   validUntil: string | null;
   fingerprint: string;
+  /** Roof revision the quote was priced from; null on quotes issued before revision stamping. */
+  geometryFingerprint: string | null;
   /** Captured at issue; null on a draft or on a document issued before snapshots existed. */
   snapshot: DocumentSnapshot | null;
   createdAt: string;
 };
 
-export type InvoiceStatus = 'draft' | 'issued' | 'voided';
+/** A stale draft is superseded, never edited or deleted, so the billing history stays complete. */
+export type InvoiceStatus = 'draft' | 'issued' | 'voided' | 'superseded';
 
 export type Invoice = {
   id: Id;
@@ -210,6 +217,10 @@ export type Invoice = {
   dueDate: string | null;
   voidReason: string | null;
   fingerprint: string;
+  /** Roof revision this invoice bills, copied from the source quote when it is drafted. */
+  geometryFingerprint: string | null;
+  /** Set when a stale draft is replaced by a fresh draft for the current roof revision. */
+  supersededByInvoiceId: Id | null;
   /** Captured at issue; null on a draft or on a document issued before snapshots existed. */
   snapshot: DocumentSnapshot | null;
   createdAt: string;
