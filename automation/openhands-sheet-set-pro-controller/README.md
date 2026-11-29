@@ -50,11 +50,19 @@ source nothing posts to (`sheet-set-pro-controller`), which the Automation Servi
 requires because `trigger` is a non-nullable column. Every run after the first is
 started by the controller calling `POST /v1/{automation_id}/dispatch`.
 
-A dispatch that the service answers with `SKIPPED` did not start a run: the
-usual reason is an exhausted daily sandbox quota (`status_detail.kind =
-daily_sandbox_limit`), and the service still answers 200/201. The controller
-retries a few times and then raises, so the run reports the blocker instead of
-ending the chain as if a successor had started.
+A dispatch the service answers with 200/201 has been *accepted*, not started. The
+controller reads the run status in the body and only counts `PENDING` or `RUNNING`
+as dispatched; anything else is a refusal and is reported, never returned as
+success. The service says why it refused in `status_detail`:
+
+| `status_detail` | Controller |
+| --- | --- |
+| `kind = daily_sandbox_limit` | stop immediately, naming the quota — the org cannot start another sandbox until the window resets, so a second request only earns the same refusal |
+| `transient = false` | stop, naming the kind; the service has said retrying will not help |
+| `transient = true`, or no detail | retry, up to `MAX_DISPATCH_ATTEMPTS` (3), then raise naming the last reason |
+
+A transport failure or a 5xx is retried under the same bound. Nothing polls: each
+attempt is a single request, and the chain either hands over or stops.
 
 Stopping is the default: the loop continues only on `OUTCOME: progress` with a
 verified pushed commit. `blocked`, `complete`, an unverifiable report, or an
