@@ -53,24 +53,37 @@ export function newestSnapshot(snapshots: CalcSnapshot[], jobId: string): CalcSn
 }
 
 /**
- * The calculation that speaks for the geometry currently on the job: the newest complete
- * snapshot stamped with that revision. A snapshot for an older revision, a draft, or one with
- * blocking issues never qualifies.
+ * The newest calculation made from one roof revision, complete or not.
+ *
+ * Completeness is deliberately not part of the choice: an older complete calculation must not
+ * stand in for a newer one that is blocked, because the blocked one describes the roof as it
+ * is now.
  */
-export function authoritativeSnapshot(
+export function newestSnapshotForRevision(
   snapshots: CalcSnapshot[],
   jobId: string,
   geometryRevisionId: string | null,
 ): CalcSnapshot | null {
   if (!geometryRevisionId) return null;
   const matching = snapshots.filter(
-    (snapshot) =>
-      snapshot.jobId === jobId &&
-      snapshot.geometryRevisionId === geometryRevisionId &&
-      snapshot.blockingIssues === 0,
+    (snapshot) => snapshot.jobId === jobId && snapshot.geometryRevisionId === geometryRevisionId,
   );
   if (matching.length === 0) return null;
   return matching.reduce((newest, candidate) => (candidate.createdAt > newest.createdAt ? candidate : newest));
+}
+
+/**
+ * The calculation that speaks for the geometry currently on the job: the newest snapshot
+ * stamped with that revision, provided it is complete. A snapshot for an older revision, or
+ * one with blocking issues, never qualifies.
+ */
+export function authoritativeSnapshot(
+  snapshots: CalcSnapshot[],
+  jobId: string,
+  geometryRevisionId: string | null,
+): CalcSnapshot | null {
+  const newest = newestSnapshotForRevision(snapshots, jobId, geometryRevisionId);
+  return newest && newest.blockingIssues === 0 ? newest : null;
 }
 
 export function checkRelease(inputs: ReleaseInputs): ReleaseDecision {
@@ -87,22 +100,25 @@ export function checkRelease(inputs: ReleaseInputs): ReleaseDecision {
     };
   }
 
-  const authoritative = authoritativeSnapshot(snapshots, jobId, acceptedRevisionId);
+  const newestForRevision = newestSnapshotForRevision(snapshots, jobId, acceptedRevisionId);
+  const authoritative = newestForRevision && newestForRevision.blockingIssues === 0 ? newestForRevision : null;
 
   if (!authoritative) {
-    const newest = newestSnapshot(snapshots, jobId);
-    if (!newest) {
-      blockers.push('No layout calculation exists for this job. Calculate the layout before release.');
-    } else if (newest.geometryRevisionId !== acceptedRevisionId) {
+    if (newestForRevision) {
       blockers.push(
-        `No layout calculation exists for ${revisionName(acceptedRevisionNumber)}. The newest calculation was made from an older roof revision, so it cannot be released. Recalculate.`,
-      );
-    } else {
-      blockers.push(
-        `The newest calculation for ${revisionName(acceptedRevisionNumber)} is incomplete (${newest.blockingIssues} blocking issue${
-          newest.blockingIssues === 1 ? '' : 's'
+        `The newest calculation for ${revisionName(acceptedRevisionNumber)} is incomplete (${newestForRevision.blockingIssues} blocking issue${
+          newestForRevision.blockingIssues === 1 ? '' : 's'
         }). Fix them and recalculate before release.`,
       );
+    } else {
+      const newest = newestSnapshot(snapshots, jobId);
+      if (!newest) {
+        blockers.push('No layout calculation exists for this job. Calculate the layout before release.');
+      } else if (newest.geometryRevisionId !== acceptedRevisionId) {
+        blockers.push(
+          `No layout calculation exists for ${revisionName(acceptedRevisionNumber)}. The newest calculation was made from an older roof revision, so it cannot be released. Recalculate.`,
+        );
+      }
     }
   }
 

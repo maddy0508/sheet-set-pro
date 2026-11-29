@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import type { CalcSnapshot } from '@/data/types';
 import {
   authoritativeSnapshot,
+  newestSnapshotForRevision,
   bindApproval,
   checkRelease,
   clearApproval,
@@ -112,6 +113,18 @@ describe('manufacturing release follows the current geometry', () => {
     const decision = checkRelease(inputs({ approval: approved('rev-1', broken.id), snapshots: [broken] }));
     expect(decision.ok).toBe(false);
     expect(decision.blockers.join(' ')).toMatch(/incomplete \(2 blocking issues\)/);
+  });
+
+  it('does not let an older complete calculation stand in for a newer incomplete one', () => {
+    const complete = snapshot({ geometryRevisionId: 'rev-1' });
+    const incomplete = snapshot({ geometryRevisionId: 'rev-1', blockingIssues: 3 });
+    const decision = checkRelease(
+      inputs({ approval: approved('rev-1', complete.id), snapshots: [incomplete, complete] }),
+    );
+    expect(decision.ok).toBe(false);
+    expect(decision.snapshot).toBeNull();
+    expect(decision.blockers.join(' ')).toMatch(/newest calculation for roof revision 1 is incomplete \(3 blocking issues\)/);
+    expect(newestSnapshotForRevision([incomplete, complete], JOB, 'rev-1')?.id).toBe(incomplete.id);
   });
 
   it('refuses when no calculation exists at all', () => {
