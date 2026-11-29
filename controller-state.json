@@ -1,0 +1,27 @@
+{
+  "branch": "openhands/autonomous-dev",
+  "consecutive_failures": 0,
+  "conversation_id": "651b8a73-0770-4a02-bf20-9e22faee7dce",
+  "last_outcome": "complete",
+  "last_run_id": "bded9a7d-28cb-41c1-ada2-d6bc53c34527",
+  "lease_expires_at": "",
+  "lease_run_id": "",
+  "next_task": "Surface the stale-approval blocker on the commercial quote/order release path so an order cannot be issued from a roof revision the operator has not approved.",
+  "repo_path": "",
+  "runs": [
+    {
+      "at": "2026-11-29T12:44:25Z",
+      "conversation_id": "651b8a73-0770-4a02-bf20-9e22faee7dce",
+      "head": "2a85d8942295d24e41c74bfffcd5bd47b999a45b",
+      "new_commits": 1,
+      "outcome": "complete",
+      "pr": "https://github.com/maddy0508/sheet-set-pro/pull/19",
+      "pushed_commits": 1,
+      "run_id": "bded9a7d-28cb-41c1-ada2-d6bc53c34527",
+      "summary": "Enforced approval provenance in the database, added a 10-assertion DB suite, and verified 95 unit tests, typecheck, build and the full PostgreSQL suite."
+    }
+  ],
+  "sandbox_id": "18YrsXHfQ6K3eR9j8dqDG5",
+  "schema": 1,
+  "updated_at": "2026-11-29T12:44:25Z"
+}
