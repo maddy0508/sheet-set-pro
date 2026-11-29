@@ -3,9 +3,9 @@
   "consecutive_failures": 0,
   "conversation_id": "651b8a73-0770-4a02-bf20-9e22faee7dce",
   "last_outcome": "complete",
-  "last_run_id": "7a4160a4-9f8a-486a-9fa4-a6f4fc457663",
-  "lease_expires_at": "",
-  "lease_run_id": "",
+  "last_run_id": "5be9af72-5c4c-466f-a516-8feb78d185b3",
+  "lease_expires_at": "2026-11-29T13:47:57Z",
+  "lease_run_id": "5be9af72-5c4c-466f-a516-8feb78d185b3",
   "next_task": "Gate invoice creation from a quote on `quoteGeometryState`, so a stale or unrecorded quote cannot become an invoice without a fresh quote.",
   "repo_path": "/workspace/project/sheet-set-pro",
   "runs": [
@@ -45,5 +45,5 @@
   ],
   "sandbox_id": "18YrsXHfQ6K3eR9j8dqDG5",
   "schema": 1,
-  "updated_at": "2026-11-29T13:02:28Z"
+  "updated_at": "2026-11-29T13:03:02Z"
 }
