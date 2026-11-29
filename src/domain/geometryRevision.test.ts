@@ -8,6 +8,7 @@ import {
   compareRevisions,
   nextRevisionNumber,
   restoreRevision,
+  stampGeometryRevision,
   type GeometryProvenance,
   type GeometryRevision,
 } from './geometryRevision';
@@ -235,6 +236,28 @@ describe('an accepted revision is the record of what the roof is', () => {
     expect(apron.source).toBe('OPERATOR');
     expect(apron.uncertain).toBe(false);
     expect(corrected.fingerprint).not.toBe(base.fingerprint);
+  });
+
+  it('stamps a calculation with the revision it was made from', () => {
+    const draftRevision = buildRevision(draft());
+    const acceptedRevisionRow = acceptRevision([draftRevision], draftRevision.id, {
+      now: '2026-11-28T01:00:00.000Z',
+      makePlaneId: () => 'plane-new',
+    }).revisions;
+    const snapshot = { jobId: 'job-1', totalSheets: 12 };
+
+    expect(stampGeometryRevision(snapshot, acceptedRevisionRow)).toEqual({
+      jobId: 'job-1',
+      totalSheets: 12,
+      geometryRevisionId: draftRevision.id,
+    });
+
+    // A snapshot recorded before any revision was accepted names no geometry.
+    expect(stampGeometryRevision(snapshot, [draftRevision])).toEqual(snapshot);
+
+    // An existing stamp is kept, even if a later revision has since been accepted.
+    const stamped = { ...snapshot, geometryRevisionId: 'older-revision' };
+    expect(stampGeometryRevision(stamped, acceptedRevisionRow).geometryRevisionId).toBe('older-revision');
   });
 
   it('keeps the AI proposal beside the operator’s edit', () => {
