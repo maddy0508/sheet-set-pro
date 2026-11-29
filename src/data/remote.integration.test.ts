@@ -42,6 +42,8 @@ const job: Job = {
   profileId: 'cat-syn-1',
   crsEpsg: 7855,
   operatorApproved: false,
+  operatorApprovedAt: null,
+  operatorApprovedFingerprint: null,
   createdAt: stamp,
   updatedAt: stamp,
 };
@@ -116,6 +118,8 @@ const atomicJob = (id: string, customerId: string, jobNumber: string): Job => ({
   profileId: null,
   crsEpsg: null,
   operatorApproved: false,
+  operatorApprovedAt: null,
+  operatorApprovedFingerprint: null,
   createdAt: stamp,
   updatedAt: stamp,
 });

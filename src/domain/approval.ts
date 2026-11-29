@@ -1,0 +1,68 @@
+import type { PlaneGeometry } from './types';
+import { fingerprint } from './units';
+
+/**
+ * Operator approval is a statement about one roof geometry, not about a job forever.
+ * The record carries a fingerprint of the geometry that was on screen when the
+ * operator accepted it, so editing a plane afterwards makes the approval visibly
+ * stale instead of silently releasing different geometry for manufacture.
+ */
+export type ApprovalRecord = {
+  operatorApproved: boolean;
+  operatorApprovedAt: string | null;
+  operatorApprovedFingerprint: string | null;
+};
+
+export type ApprovalState =
+  | { state: 'NOT_APPROVED'; reason: string }
+  | { state: 'CURRENT'; reason: string; approvedAt: string; fingerprint: string }
+  | { state: 'STALE'; reason: string; approvedAt: string | null; fingerprint: string | null };
+
+/** Stable across plane order; changes when anything manufacturing-relevant changes. */
+export function geometryApprovalFingerprint(planes: readonly PlaneGeometry[]): string {
+  const canonical = planes
+    .map((plane) => ({
+      ref: plane.ref.trim(),
+      xMm: plane.xMm,
+      yMm: plane.yMm,
+      widthMm: plane.widthMm,
+      lengthMm: plane.lengthMm,
+      pitchMicrodeg: plane.pitchMicrodeg,
+      fall: plane.fall ?? 'south',
+      ridgeWidthMm: plane.ridgeWidthMm ?? null,
+    }))
+    .sort((a, b) => (a.ref < b.ref ? -1 : a.ref > b.ref ? 1 : 0));
+  return fingerprint({ schema: 'ssp.geometry-approval/1', planes: canonical });
+}
+
+export function evaluateApproval(record: ApprovalRecord, planes: readonly PlaneGeometry[]): ApprovalState {
+  const current = geometryApprovalFingerprint(planes);
+
+  if (!record.operatorApproved) {
+    return { state: 'NOT_APPROVED', reason: 'Operator approval has not been recorded for this roof.' };
+  }
+  if (!record.operatorApprovedFingerprint) {
+    return {
+      state: 'STALE',
+      reason:
+        'This approval was recorded before approvals were tied to the roof geometry, so it cannot cover this revision. Review the roof and approve it again.',
+      approvedAt: record.operatorApprovedAt,
+      fingerprint: null,
+    };
+  }
+  if (record.operatorApprovedFingerprint !== current) {
+    return {
+      state: 'STALE',
+      reason:
+        'The roof geometry changed after the operator approved it. Review the change and approve this revision before any manufacturing release.',
+      approvedAt: record.operatorApprovedAt,
+      fingerprint: record.operatorApprovedFingerprint,
+    };
+  }
+  return {
+    state: 'CURRENT',
+    reason: 'The operator has approved this roof geometry.',
+    approvedAt: record.operatorApprovedAt ?? '',
+    fingerprint: current,
+  };
+}

@@ -53,6 +53,8 @@ const job: Job = {
   profileId: 'cat-syn-1',
   crsEpsg: 7855,
   operatorApproved: false,
+  operatorApprovedAt: null,
+  operatorApprovedFingerprint: null,
   createdAt: '2026-11-01T00:00:00.000Z',
   updatedAt: '2026-11-01T00:00:00.000Z',
 };

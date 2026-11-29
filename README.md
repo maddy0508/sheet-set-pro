@@ -28,6 +28,7 @@ npm run typecheck
 | Roof capture | Drag to draw planes on a plan view, or enter dimensions; pitch per plane |
 | Measurement | Evidence records, measurements, supersede-not-overwrite, grade gates |
 | Validation | Blocking and warning checks incl. overlap, pitch range, minimum pitch |
+| Operator approval | Recorded against a fingerprint of the roof geometry; any later geometry change makes it stale |
 | Sheet layout | Courses from effective cover width, splitting against maximum length |
 | Materials | BOM grouped by cut length, flashing runs, fastener rule, CSV export when qualified |
 | Commercial | Estimate revisions with margin, quote issue and preview, acceptance, PDF download |
@@ -47,6 +48,9 @@ npm run typecheck
   revisions; superseded measurements are retained.
 - **Provenance is mandatory.** A measurement without an evidence record cannot be order grade, and
   AI-assisted evidence can never be.
+- **Approval covers a revision, not a job.** Operator approval carries the fingerprint of the roof
+  geometry it was given for. Editing a plane afterwards leaves the approval visibly stale until the
+  operator reviews and approves the new revision.
 - **Failures are explicit.** Missing rules produce named codes and excluded lines, never zeros.
 
 ## Storage

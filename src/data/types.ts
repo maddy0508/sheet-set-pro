@@ -55,6 +55,10 @@ export type Job = {
   profileId: Id | null;
   crsEpsg: number | null;
   operatorApproved: boolean;
+  /** When the approval was recorded; null when never approved. */
+  operatorApprovedAt: string | null;
+  /** Fingerprint of the roof geometry the operator approved. */
+  operatorApprovedFingerprint: string | null;
   createdAt: string;
   updatedAt: string;
 };

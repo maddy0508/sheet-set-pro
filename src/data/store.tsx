@@ -24,6 +24,7 @@ import { loadWorkspace, persistStateChange } from './remote';
 import { computeTotals } from '@/domain/pricing';
 import { checkAllocation, checkInvoiceVoid, checkPaymentAmount, decideGst } from '@/domain/commercial';
 import { fingerprint } from '@/domain/units';
+import { geometryApprovalFingerprint } from '@/domain/approval';
 import { planRunMm } from '@/domain/roof3d';
 import { captureInvoiceSnapshot, captureQuoteSnapshot } from '@/lib/document';
 import type { EvidenceKind, FlashingKind, MeasurementGrade, SourceType } from '@/domain/types';
@@ -66,6 +67,9 @@ export type Actions = {
   deleteCustomer: (id: string) => void;
   saveJob: (input: Partial<Job> & { customerId: string; title: string }) => Job;
   updateJob: (id: string, patch: Partial<Job>) => void;
+  /** Records operator approval against the current roof geometry. */
+  approveGeometry: (jobId: string) => { ok: boolean; message?: string };
+  withdrawApproval: (jobId: string) => void;
   addPlane: (jobId: string, plane: Omit<Plane, 'id' | 'jobId'>) => void;
   updatePlane: (id: string, patch: Partial<Plane>) => void;
   deletePlane: (id: string) => void;
@@ -317,6 +321,9 @@ export function AppStoreProvider({ children }: { children: ReactNode }) {
           profileId: input.profileId ?? existing?.profileId ?? stateRef.current.catalogue[0]?.id ?? null,
           crsEpsg: input.crsEpsg ?? existing?.crsEpsg ?? null,
           operatorApproved: input.operatorApproved ?? existing?.operatorApproved ?? false,
+          operatorApprovedAt: input.operatorApprovedAt ?? existing?.operatorApprovedAt ?? null,
+          operatorApprovedFingerprint:
+            input.operatorApprovedFingerprint ?? existing?.operatorApprovedFingerprint ?? null,
           createdAt: existing?.createdAt ?? nowIso(),
           updatedAt: nowIso(),
         };
@@ -328,11 +335,75 @@ export function AppStoreProvider({ children }: { children: ReactNode }) {
         return job;
       },
 
-      updateJob: (id, patch) =>
+      updateJob: (id, patch) => {
+        // Approval is a statement about one geometry, so it is only ever set by
+        // approveGeometry, which records the fingerprint it applied to.
+        const safe = { ...patch };
+        delete safe.operatorApproved;
+        delete safe.operatorApprovedAt;
+        delete safe.operatorApprovedFingerprint;
         commit((prev) => ({
           ...prev,
-          jobs: prev.jobs.map((j) => (j.id === id ? { ...j, ...patch, updatedAt: nowIso() } : j)),
-        })),
+          jobs: prev.jobs.map((j) => (j.id === id ? { ...j, ...safe, updatedAt: nowIso() } : j)),
+        }));
+      },
+
+      approveGeometry: (jobId) => {
+        const current = stateRef.current;
+        const job = current.jobs.find((j) => j.id === jobId);
+        if (!job) return { ok: false, message: 'Job not found.' };
+        const planes = current.planes.filter((p) => p.jobId === jobId);
+        if (planes.length === 0) {
+          return { ok: false, message: 'Capture at least one roof plane before recording approval.' };
+        }
+        const geometryFingerprint = geometryApprovalFingerprint(planes);
+        const at = nowIso();
+        commit((prev) => ({
+          ...prev,
+          jobs: prev.jobs.map((j) =>
+            j.id === jobId
+              ? {
+                  ...j,
+                  operatorApproved: true,
+                  operatorApprovedAt: at,
+                  operatorApprovedFingerprint: geometryFingerprint,
+                  updatedAt: at,
+                }
+              : j,
+          ),
+          activity: withActivity(
+            prev,
+            'job.approval.recorded',
+            'job',
+            jobId,
+            `Roof revision ${geometryFingerprint.slice(0, 12)} approved by the operator (${planes.length} plane${planes.length === 1 ? '' : 's'}).`,
+          ),
+        }));
+        return { ok: true };
+      },
+
+      withdrawApproval: (jobId) =>
+        commit((prev) => {
+          const job = prev.jobs.find((j) => j.id === jobId);
+          const detail = job?.operatorApprovedFingerprint
+            ? `Approval withdrawn for roof revision ${job.operatorApprovedFingerprint.slice(0, 12)}.`
+            : 'Operator approval withdrawn.';
+          return {
+            ...prev,
+            jobs: prev.jobs.map((j) =>
+              j.id === jobId
+                ? {
+                    ...j,
+                    operatorApproved: false,
+                    operatorApprovedAt: null,
+                    operatorApprovedFingerprint: null,
+                    updatedAt: nowIso(),
+                  }
+                : j,
+            ),
+            activity: withActivity(prev, 'job.approval.withdrawn', 'job', jobId, detail),
+          };
+        }),
 
       addPlane: (jobId, plane) =>
         commit((prev) => ({
@@ -761,6 +832,8 @@ export function AppStoreProvider({ children }: { children: ReactNode }) {
                 profileId: prev.catalogue[0]?.id ?? null,
                 crsEpsg: 7855,
                 operatorApproved: false,
+                operatorApprovedAt: null,
+                operatorApprovedFingerprint: null,
                 createdAt: stamp,
                 updatedAt: stamp,
               },

@@ -1,0 +1,126 @@
+import { describe, expect, it } from 'vitest';
+import { evaluateApproval, geometryApprovalFingerprint } from './approval';
+import { EMPTY_CATALOGUE, orderGradeBlockers } from './validation';
+import type { PlaneGeometry } from './types';
+import type { Job } from '@/data/types';
+import { computeJob } from '@/lib/jobCalc';
+
+const plane = (over: Partial<PlaneGeometry> = {}): PlaneGeometry => ({
+  ref: 'A',
+  xMm: 0,
+  yMm: 0,
+  widthMm: 6000,
+  lengthMm: 4800,
+  pitchMicrodeg: 22_500_000,
+  fall: 'south',
+  ridgeWidthMm: null,
+  ...over,
+});
+
+const job = (over: Partial<Job> = {}): Job => ({
+  id: 'job-1',
+  customerId: 'customer-1',
+  jobNumber: 'J-0001',
+  title: 'Approval test roof',
+  siteAddress: '',
+  status: 'measured',
+  notes: '',
+  sourceType: 'TEST',
+  profileId: null,
+  crsEpsg: null,
+  operatorApproved: false,
+  operatorApprovedAt: null,
+  operatorApprovedFingerprint: null,
+  createdAt: '2026-11-01T00:00:00.000Z',
+  updatedAt: '2026-11-01T00:00:00.000Z',
+  ...over,
+});
+
+describe('geometry approval fingerprint', () => {
+  it('does not depend on the order planes are listed in', () => {
+    const a = plane({ ref: 'A' });
+    const b = plane({ ref: 'B', xMm: 6000, widthMm: 4500 });
+    expect(geometryApprovalFingerprint([a, b])).toBe(geometryApprovalFingerprint([b, a]));
+  });
+
+  it('changes when a manufacturing dimension changes', () => {
+    const base = geometryApprovalFingerprint([plane()]);
+    expect(geometryApprovalFingerprint([plane({ widthMm: 6001 })])).not.toBe(base);
+    expect(geometryApprovalFingerprint([plane({ pitchMicrodeg: 22_500_001 })])).not.toBe(base);
+    expect(geometryApprovalFingerprint([plane({ ridgeWidthMm: 3000 })])).not.toBe(base);
+  });
+});
+
+describe('operator approval state', () => {
+  it('is not approved until an operator records it', () => {
+    expect(evaluateApproval(job(), [plane()]).state).toBe('NOT_APPROVED');
+  });
+
+  it('is current only for the geometry the operator approved', () => {
+    const planes = [plane()];
+    const record = job({
+      operatorApproved: true,
+      operatorApprovedAt: '2026-11-02T03:04:05.000Z',
+      operatorApprovedFingerprint: geometryApprovalFingerprint(planes),
+    });
+    expect(evaluateApproval(record, planes)).toMatchObject({
+      state: 'CURRENT',
+      approvedAt: '2026-11-02T03:04:05.000Z',
+    });
+  });
+
+  it('goes stale when a plane is edited after approval', () => {
+    const approved = [plane()];
+    const record = job({
+      operatorApproved: true,
+      operatorApprovedAt: '2026-11-02T03:04:05.000Z',
+      operatorApprovedFingerprint: geometryApprovalFingerprint(approved),
+    });
+    const edited = [plane({ lengthMm: 4900 })];
+    const result = evaluateApproval(record, edited);
+    expect(result.state).toBe('STALE');
+    if (result.state === 'STALE') expect(result.reason).toMatch(/changed after the operator approved/);
+  });
+
+  it('treats an approval without a fingerprint as stale rather than trusting it', () => {
+    const record = job({ operatorApproved: true, operatorApprovedAt: '2026-11-02T03:04:05.000Z' });
+    const result = evaluateApproval(record, [plane()]);
+    expect(result.state).toBe('STALE');
+    if (result.state === 'STALE') expect(result.reason).toMatch(/before approvals were tied/);
+  });
+});
+
+describe('approval in the order-grade gate', () => {
+  it('reports the specific approval problem instead of the generic one', () => {
+    const blockers = orderGradeBlockers([], EMPTY_CATALOGUE, 0, false, 'Approval is stale.');
+    expect(blockers).toContain('Approval is stale.');
+    expect(blockers).not.toContain('Operator approval has not been recorded.');
+  });
+
+  it('lets a stale approval block a job that would otherwise be complete', () => {
+    const planes = [plane()];
+    const approvedFor = geometryApprovalFingerprint(planes);
+    const record = job({
+      operatorApproved: true,
+      operatorApprovedAt: '2026-11-02T03:04:05.000Z',
+      operatorApprovedFingerprint: approvedFor,
+    });
+    const params = {
+      job: record,
+      planes: planes.map((p, index) => ({ ...p, id: `plane-${index}`, jobId: record.id })),
+      flashings: [],
+      measurements: [],
+      profile: null,
+    };
+    expect(computeJob(params).approval.state).toBe('CURRENT');
+    expect(computeJob(params).orderBlockers).not.toContain(
+      'The roof geometry changed after the operator approved it. Review the change and approve this revision before any manufacturing release.',
+    );
+
+    const edited = { ...params, planes: params.planes.map((p) => ({ ...p, widthMm: p.widthMm + 100 })) };
+    expect(computeJob(edited).approval.state).toBe('STALE');
+    expect(computeJob(edited).orderBlockers).toContain(
+      'The roof geometry changed after the operator approved it. Review the change and approve this revision before any manufacturing release.',
+    );
+  });
+});

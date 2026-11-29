@@ -62,6 +62,7 @@ supabase/migrations/20261126100000_labour_cost.sql
 supabase/migrations/20261127120000_allocation_integrity.sql
 supabase/migrations/20261127121000_document_snapshots.sql
 supabase/migrations/20261127130000_atomic_save.sql
+supabase/migrations/20261129120000_geometry_approval.sql
 ```
 
 **Supabase CLI**, if it is available:
