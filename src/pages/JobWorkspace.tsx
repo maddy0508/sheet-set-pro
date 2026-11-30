@@ -1,4 +1,4 @@
-import { lazy, Suspense, useMemo } from 'react';
+import { lazy, Suspense, useMemo, useRef } from 'react';
 import { Link, useNavigate, useParams, useSearchParams } from 'react-router-dom';
 import { useStore } from '@/data/store';
 import { describeActivityType, jobTimeline } from '@/domain/activity';
@@ -123,10 +123,17 @@ export function JobWorkspace() {
     return { label: 'Review the commercial position', tab: 'billing' as TabId, detail: 'Check outstanding balances and allocations.' };
   })();
 
+  const tabsRef = useRef<HTMLDivElement>(null);
+
   const setTab = (tab: TabId) => {
     const next = new URLSearchParams(params);
     next.set('tab', tab);
     setParams(next, { replace: true });
+    // On a phone the summary cards push the tab strip below the fold, so choosing a tab changed
+    // nothing visible. Bring the strip and the panel it controls to the top of the screen.
+    if (window.matchMedia('(max-width: 720px)').matches) {
+      requestAnimationFrame(() => tabsRef.current?.scrollIntoView({ block: 'start', behavior: 'smooth' }));
+    }
   };
 
   return (
@@ -193,6 +200,7 @@ export function JobWorkspace() {
         />
       </div>
 
+      <div ref={tabsRef} className="tabs-anchor">
       <Card tight>
         <Tabs
           active={activeTab}
@@ -414,6 +422,7 @@ export function JobWorkspace() {
           )}
         </div>
       </Card>
+      </div>
 
       {job.sourceType !== 'REAL' && (
         <div style={{ marginTop: 14 }}>

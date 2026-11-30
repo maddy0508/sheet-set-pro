@@ -1,5 +1,5 @@
 import type { ReactNode, InputHTMLAttributes, TextareaHTMLAttributes, SelectHTMLAttributes } from 'react';
-import { useEffect } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { IconClose } from './icons';
 import type { JobStatus } from '@/data/types';
 
@@ -231,8 +231,38 @@ export function Tabs<T extends string>({
   active: T;
   onChange: (id: T) => void;
 }) {
+  const listRef = useRef<HTMLDivElement>(null);
+  const [fade, setFade] = useState<'none' | 'end' | 'both'>('none');
+
+  // A phone shows three of eleven tabs. Without an edge fade there is nothing on screen saying
+  // the rest exist, and the selected tab can sit outside the visible strip.
+  useEffect(() => {
+    const list = listRef.current;
+    if (!list) return;
+    const update = () => {
+      const overflowing = list.scrollWidth > list.clientWidth + 1;
+      setFade(!overflowing ? 'none' : list.scrollLeft > 2 ? 'both' : 'end');
+    };
+    update();
+    list.addEventListener('scroll', update, { passive: true });
+    const observer = new ResizeObserver(update);
+    observer.observe(list);
+    return () => {
+      list.removeEventListener('scroll', update);
+      observer.disconnect();
+    };
+  }, [items.length]);
+
+  useEffect(() => {
+    const list = listRef.current;
+    const selected = list?.querySelector<HTMLElement>('[aria-selected="true"]');
+    if (!list || !selected || list.scrollWidth <= list.clientWidth + 1) return;
+    const target = selected.offsetLeft - (list.clientWidth - selected.offsetWidth) / 2;
+    list.scrollTo({ left: Math.max(0, target), behavior: 'smooth' });
+  }, [active]);
+
   return (
-    <div className="tabs" role="tablist">
+    <div className="tabs" role="tablist" ref={listRef} data-fade={fade}>
       {items.map((item) => (
         <button
           key={item.id}

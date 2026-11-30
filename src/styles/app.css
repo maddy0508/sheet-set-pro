@@ -792,6 +792,16 @@ tr.row-clickable {
 .tabs::-webkit-scrollbar {
   display: none;
 }
+.tabs[data-fade='end'] {
+  mask-image: linear-gradient(to right, #000 0, #000 calc(100% - 26px), transparent 100%);
+}
+.tabs[data-fade='both'] {
+  mask-image: linear-gradient(to right, transparent 0, #000 26px, #000 calc(100% - 26px), transparent 100%);
+}
+/* Clears the sticky topbar when a tab change scrolls the strip into view. */
+.tabs-anchor {
+  scroll-margin-top: 68px;
+}
 .tab {
   appearance: none;
   border: none;
@@ -992,6 +1002,15 @@ tr.row-clickable {
 }
 
 /* Roof canvas */
+
+/* The drawing surface is white; the default secondary button is almost invisible on it. */
+.outline-canvas .btn {
+  background: rgba(11, 17, 23, 0.88);
+  border-color: rgba(255, 255, 255, 0.24);
+  color: #fff;
+  min-width: 44px;
+  min-height: 44px;
+}
 
 .roof-stage {
   position: relative;
@@ -1336,8 +1355,24 @@ tr.row-clickable {
   .btn,
   .btn-sm,
   .tab,
-  .nav-link {
-    min-height: 40px;
+  .nav-link,
+  .select,
+  .input,
+  .input-unit {
+    min-height: 44px;
+  }
+  .icon-btn {
+    width: 44px;
+    height: 44px;
+  }
+  .crumbs a,
+  .crumbs button {
+    min-height: 44px;
+    display: inline-flex;
+    align-items: center;
+  }
+  .tabs-anchor {
+    scroll-margin-top: 76px;
   }
   .btn-sm {
     padding-left: 12px;
@@ -1376,6 +1411,17 @@ tr.row-clickable {
     font-size: 23px;
   }
 
+  /* A title, a paragraph and a status badge side by side collapse the paragraph to a word per
+     line on a phone. Stack them instead. */
+  .card-head {
+    flex-direction: column;
+    align-items: stretch;
+    gap: 10px;
+  }
+  .card-head > * {
+    min-width: 0;
+  }
+
   /* iOS keeps a home bar over the bottom of the page and a notch over the top. */
   .shell {
     padding-top: env(safe-area-inset-top, 0px);
@@ -1387,9 +1433,19 @@ tr.row-clickable {
 
 @media (max-width: 520px) {
   .grid-2,
-  .grid-3,
-  .grid-4 {
+  .grid-3 {
     grid-template-columns: minmax(0, 1fr);
+  }
+  .grid-4 {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 10px;
+  }
+  .grid-4 .stat {
+    padding: 12px 13px;
+  }
+  .grid-4 .stat-value {
+    font-size: 20px;
+    margin-top: 6px;
   }
   .card-foot {
     flex-direction: column;
