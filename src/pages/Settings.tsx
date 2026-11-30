@@ -249,12 +249,13 @@ function BackupPanel({
 }: {
   state: AppState;
   mode: 'local' | 'remote';
-  onRestore: (backup: WorkspaceBackup) => { ok: boolean; message?: string };
+  onRestore: (backup: WorkspaceBackup) => Promise<{ ok: boolean; message?: string }>;
 }) {
   const [pending, setPending] = useState<WorkspaceBackup | null>(null);
   const [warnings, setWarnings] = useState<string[]>([]);
   const [problems, setProblems] = useState<string[]>([]);
   const [outcome, setOutcome] = useState('');
+  const [restoring, setRestoring] = useState(false);
 
   const download = () => {
     const backup = createBackup(state);
@@ -285,16 +286,23 @@ function BackupPanel({
     setWarnings(result.warnings);
   };
 
-  const restore = () => {
-    if (!pending) return;
-    const result = onRestore(pending);
-    if (!result.ok) {
-      setProblems([result.message ?? 'The restore was refused.']);
-      return;
+  const restore = async () => {
+    if (!pending || restoring) return;
+    setRestoring(true);
+    setProblems([]);
+    setOutcome('');
+    try {
+      const result = await onRestore(pending);
+      if (!result.ok) {
+        setProblems([result.message ?? 'The restore was refused.']);
+        return;
+      }
+      setPending(null);
+      setWarnings([]);
+      setOutcome('Workspace restored from the backup.');
+    } finally {
+      setRestoring(false);
     }
-    setPending(null);
-    setWarnings([]);
-    setOutcome('Workspace restored from the backup.');
   };
 
   const blocker = restoreBlocker(state, mode);
@@ -348,9 +356,19 @@ function BackupPanel({
             </div>
           ) : (
             <div style={{ marginTop: 8 }}>
-              <button type="button" className="btn btn-primary btn-sm" onClick={restore}>
-                Replace this workspace with the backup
+              <button
+                type="button"
+                className="btn btn-primary btn-sm"
+                onClick={() => void restore()}
+                disabled={restoring}
+              >
+                {restoring ? 'Restoring…' : 'Replace this workspace with the backup'}
               </button>
+              {restoring && (
+                <span className="small muted" style={{ marginLeft: 8 }}>
+                  Writing the workspace. This stays open until the save is confirmed.
+                </span>
+              )}
             </div>
           )}
         </Notice>

@@ -6,8 +6,20 @@ import { COLLECTION_ORDER, type CollectionKey } from '@/data/persistence';
  *
  * The backup is the workspace as the application holds it, so a restore is exact rather
  * than a re-import that could drift: records keep their ids and the references between
- * them. The checksum covers the payload and detects a truncated or edited file; it does
- * not prove the records are correct, only that the file is the one that was written.
+ * them.
+ *
+ * The checksum is an accidental-corruption check. It catches a file that was truncated in
+ * transit, mangled by a sync client, or hand-edited by mistake. It is not a signature and
+ * not authentication: the algorithm is in this file, so anyone who deliberately changes a
+ * backup can recompute the checksum and it will match again. Nothing here proves where a
+ * file came from or that its contents are true — only that it is the file that was written,
+ * as far as an accident goes.
+ *
+ * It is also a different mechanism from the domain `fingerprint`, which identifies a roof
+ * geometry or a document's content for comparison, and from the operator approval record
+ * that names the geometry and calculation an approval was given for. Those answer "is this
+ * the same roof?" and "what did the operator approve?"; this answers "did the file survive
+ * the trip intact?".
  */
 
 export const BACKUP_FORMAT = 'sheet-set-pro.workspace';
@@ -40,9 +52,10 @@ const uid = () =>
     : `id-${Date.now()}-${Math.random().toString(16).slice(2)}`;
 
 /**
- * FNV-1a over the JSON text. `fingerprint` in the domain refuses non-integers, and a
- * workspace legitimately holds fractional values (a 0.42 mm thickness), so the backup
- * hashes its own text instead.
+ * FNV-1a over the JSON text — a cheap corruption check, not a signature. `fingerprint` in
+ * the domain refuses non-integers and a workspace legitimately holds fractional values (a
+ * 0.42 mm thickness), so the backup hashes its own text rather than reusing it. A person
+ * who edits a backup can recompute this value; it is here to catch accidents.
  */
 function checksumOf(payload: unknown): string {
   const text = JSON.stringify(payload);
@@ -91,78 +104,136 @@ export function backupJson(backup: WorkspaceBackup): string {
 const isRecord = (value: unknown): value is Record<string, unknown> =>
   typeof value === 'object' && value !== null && !Array.isArray(value);
 
-/** Referential integrity: a restored workspace must not contain records that point nowhere. */
+/**
+ * Referential integrity: a restored workspace must not contain a record that points at
+ * something the backup does not hold, or at something on a different job.
+ *
+ * The inventory is the whole domain model, not a sample of it:
+ *
+ * | From | Field | To | Required | Same job |
+ * | --- | --- | --- | --- | --- |
+ * | job | customerId | customer | yes | — |
+ * | job | profileId | catalogue profile | no (null allowed) | — |
+ * | plane, flashing, evidence, measurement, estimate, quote, invoice, payment, snapshot | jobId | job | yes | — |
+ * | measurement | evidenceId | evidence | yes | yes |
+ * | invoice | quoteId | quote | no | yes |
+ * | invoice | supersededByInvoiceId | invoice | no | yes, and not itself |
+ * | allocation | paymentId, invoiceId | payment, invoice | yes | the two must share a job |
+ *
+ * Payments are also checked for a duplicate `idempotencyKey`, which is what stops the same
+ * receipt being recorded twice.
+ *
+ * Activity events are deliberately not checked against their subject: a customer can be
+ * deleted, and the log of what happened to them is history, not a dangling reference.
+ */
 function checkReferences(state: AppState): string[] {
   const problems: string[] = [];
-  const ids = (collection: CollectionKey) => new Set(state[collection].map((row) => row.id));
+  const index = <T extends { id: string }>(rows: T[]) => new Map(rows.map((row) => [row.id, row]));
 
-  const customers = ids('customers');
-  const jobs = ids('jobs');
-  const evidence = ids('evidence');
-  const invoices = ids('invoices');
-  const payments = ids('payments');
+  const customers = index(state.customers);
+  const jobs = index(state.jobs);
+  const catalogue = index(state.catalogue);
+  const evidence = index(state.evidence);
+  const quotes = index(state.quotes);
+  const invoices = index(state.invoices);
+  const payments = index(state.payments);
 
-  state.jobs.forEach((job, index) => {
+  state.jobs.forEach((job, at) => {
+    const where = `jobs[${at}] ${job.jobNumber}`;
     if (!customers.has(job.customerId)) {
-      problems.push(`jobs[${index}] ${job.jobNumber} names customer ${job.customerId}, which is not in the backup.`);
+      problems.push(`${where} names customer ${job.customerId}, which is not in the backup.`);
+    }
+    if (job.profileId !== null && !catalogue.has(job.profileId)) {
+      problems.push(`${where} names catalogue profile ${job.profileId}, which is not in the backup.`);
     }
   });
-  state.planes.forEach((plane, index) => {
-    if (!jobs.has(plane.jobId)) {
-      problems.push(`planes[${index}] ${plane.ref} belongs to job ${plane.jobId}, which is not in the backup.`);
+
+  const requireJob = (collection: string, at: number, label: string, jobId: string) => {
+    if (!jobs.has(jobId)) {
+      problems.push(`${collection}[${at}]${label} belongs to job ${jobId}, which is not in the backup.`);
+    }
+  };
+
+  state.planes.forEach((plane, at) => requireJob('planes', at, ` ${plane.ref}`, plane.jobId));
+  state.flashings.forEach((flashing, at) => requireJob('flashings', at, ` ${flashing.kind}`, flashing.jobId));
+  state.evidence.forEach((record, at) => requireJob('evidence', at, '', record.jobId));
+  state.estimates.forEach((estimate, at) => requireJob('estimates', at, '', estimate.jobId));
+  state.quotes.forEach((quote, at) => requireJob('quotes', at, ` ${quote.number}`, quote.jobId));
+  state.payments.forEach((payment, at) => requireJob('payments', at, '', payment.jobId));
+  state.snapshots.forEach((snapshot, at) => requireJob('snapshots', at, '', snapshot.jobId));
+
+  state.measurements.forEach((measurement, at) => {
+    requireJob('measurements', at, '', measurement.jobId);
+    const cited = evidence.get(measurement.evidenceId);
+    if (!cited) {
+      problems.push(
+        `measurements[${at}] cites evidence ${measurement.evidenceId}, which is not in the backup.`,
+      );
+    } else if (cited.jobId !== measurement.jobId) {
+      problems.push(
+        `measurements[${at}] belongs to job ${measurement.jobId} but cites evidence ${measurement.evidenceId}, which belongs to job ${cited.jobId}.`,
+      );
     }
   });
-  state.flashings.forEach((flashing, index) => {
-    if (!jobs.has(flashing.jobId)) {
-      problems.push(`flashings[${index}] ${flashing.kind} belongs to job ${flashing.jobId}, which is not in the backup.`);
+
+  state.invoices.forEach((invoice, at) => {
+    const where = `invoices[${at}] ${invoice.number}`;
+    requireJob('invoices', at, ` ${invoice.number}`, invoice.jobId);
+
+    if (invoice.quoteId !== null) {
+      const quote = quotes.get(invoice.quoteId);
+      if (!quote) {
+        problems.push(`${where} names quote ${invoice.quoteId}, which is not in the backup.`);
+      } else if (quote.jobId !== invoice.jobId) {
+        problems.push(`${where} names quote ${invoice.quoteId}, which belongs to another job.`);
+      }
+    }
+
+    if (invoice.supersededByInvoiceId !== null) {
+      if (invoice.supersededByInvoiceId === invoice.id) {
+        problems.push(`${where} names itself as the invoice that superseded it.`);
+      } else {
+        const replacement = invoices.get(invoice.supersededByInvoiceId);
+        if (!replacement) {
+          problems.push(
+            `${where} is superseded by ${invoice.supersededByInvoiceId}, which is not in the backup.`,
+          );
+        } else if (replacement.jobId !== invoice.jobId) {
+          problems.push(
+            `${where} is superseded by ${invoice.supersededByInvoiceId}, which belongs to another job.`,
+          );
+        }
+      }
     }
   });
-  state.evidence.forEach((record, index) => {
-    if (!jobs.has(record.jobId)) {
-      problems.push(`evidence[${index}] belongs to job ${record.jobId}, which is not in the backup.`);
+
+  state.allocations.forEach((allocation, at) => {
+    const payment = payments.get(allocation.paymentId);
+    const invoice = invoices.get(allocation.invoiceId);
+    if (!payment) {
+      problems.push(`allocations[${at}] cites payment ${allocation.paymentId}, which is not in the backup.`);
+    }
+    if (!invoice) {
+      problems.push(`allocations[${at}] cites invoice ${allocation.invoiceId}, which is not in the backup.`);
+    }
+    if (payment && invoice && payment.jobId !== invoice.jobId) {
+      problems.push(
+        `allocations[${at}] pays invoice ${invoice.id} on job ${invoice.jobId} from payment ${payment.id} on job ${payment.jobId}: an allocation cannot cross jobs.`,
+      );
     }
   });
-  state.measurements.forEach((measurement, index) => {
-    if (!jobs.has(measurement.jobId)) {
-      problems.push(`measurements[${index}] belongs to job ${measurement.jobId}, which is not in the backup.`);
+
+  const keyed = new Map<string, string>();
+  for (const payment of state.payments) {
+    const first = keyed.get(payment.idempotencyKey);
+    if (first && first !== payment.id) {
+      problems.push(
+        `payments ${first} and ${payment.id} share idempotency key ${payment.idempotencyKey}: one receipt recorded twice.`,
+      );
     }
-    if (!evidence.has(measurement.evidenceId)) {
-      problems.push(`measurements[${index}] cites evidence ${measurement.evidenceId}, which is not in the backup.`);
-    }
-  });
-  state.estimates.forEach((estimate, index) => {
-    if (!jobs.has(estimate.jobId)) {
-      problems.push(`estimates[${index}] belongs to job ${estimate.jobId}, which is not in the backup.`);
-    }
-  });
-  state.quotes.forEach((quote, index) => {
-    if (!jobs.has(quote.jobId)) {
-      problems.push(`quotes[${index}] ${quote.number} belongs to job ${quote.jobId}, which is not in the backup.`);
-    }
-  });
-  state.invoices.forEach((invoice, index) => {
-    if (!jobs.has(invoice.jobId)) {
-      problems.push(`invoices[${index}] ${invoice.number} belongs to job ${invoice.jobId}, which is not in the backup.`);
-    }
-  });
-  state.payments.forEach((payment, index) => {
-    if (!jobs.has(payment.jobId)) {
-      problems.push(`payments[${index}] belongs to job ${payment.jobId}, which is not in the backup.`);
-    }
-  });
-  state.allocations.forEach((allocation, index) => {
-    if (!payments.has(allocation.paymentId)) {
-      problems.push(`allocations[${index}] cites payment ${allocation.paymentId}, which is not in the backup.`);
-    }
-    if (!invoices.has(allocation.invoiceId)) {
-      problems.push(`allocations[${index}] cites invoice ${allocation.invoiceId}, which is not in the backup.`);
-    }
-  });
-  state.snapshots.forEach((snapshot, index) => {
-    if (!jobs.has(snapshot.jobId)) {
-      problems.push(`snapshots[${index}] belongs to job ${snapshot.jobId}, which is not in the backup.`);
-    }
-  });
+    keyed.set(payment.idempotencyKey, payment.id);
+  }
+
   return problems;
 }
 
@@ -187,6 +258,40 @@ function checkRecordShape(state: AppState): string[] {
     });
   }
   return problems;
+}
+
+/**
+ * The declared counts must describe the file exactly: every collection present, no
+ * collection invented, every value a whole number of records, and every value equal to the
+ * records actually in the file. A missing count is not read as zero — a file that does not
+ * say how much it holds cannot be checked.
+ */
+function checkCounts(declared: unknown, actual: BackupCounts): BackupCounts | string {
+  if (!isRecord(declared)) {
+    return 'The backup has no counts, so the number of records it holds cannot be checked against what it says.';
+  }
+
+  const problems: string[] = [];
+  for (const collection of COLLECTION_ORDER) {
+    if (!(collection in declared)) problems.push(`counts has no ${collection} entry.`);
+  }
+  for (const key of Object.keys(declared)) {
+    if (!COLLECTION_ORDER.includes(key as CollectionKey)) {
+      problems.push(`counts names ${key}, which is not a collection this build stores.`);
+    }
+  }
+  for (const collection of COLLECTION_ORDER) {
+    if (!(collection in declared)) continue;
+    const value = declared[collection];
+    if (typeof value !== 'number' || !Number.isInteger(value) || value < 0) {
+      problems.push(`counts.${collection} is ${JSON.stringify(value)}, which is not a whole number of records.`);
+    } else if (value !== actual[collection]) {
+      problems.push(`counts.${collection} is ${value} but the backup holds ${actual[collection]}.`);
+    }
+  }
+  if (problems.length > 0) return problems.join(' ');
+
+  return actual;
 }
 
 /**
@@ -270,30 +375,16 @@ export function readBackup(text: string): BackupReadResult {
     return {
       ok: false,
       problems: [
-        'The checksum does not match the contents: this file has been edited or truncated since it was written.',
+        'The checksum does not match the contents: this is not the file that was written. It may have been truncated or changed after export.',
       ],
     };
   }
 
-  const counts = isRecord(parsed.counts) ? (parsed.counts as BackupCounts) : null;
   const actual = countRecords(restored);
-  if (counts) {
-    const mismatched = COLLECTION_ORDER.filter(
-      (collection) => typeof counts[collection] === 'number' && counts[collection] !== actual[collection],
-    );
-    if (mismatched.length > 0) {
-      return {
-        ok: false,
-        problems: mismatched.map(
-          (collection) =>
-            `${collection}: the file claims ${counts[collection]} record(s) but contains ${actual[collection]}.`,
-        ),
-      };
-    }
-  }
+  const counts = checkCounts(parsed.counts, actual);
+  if (typeof counts === 'string') return { ok: false, problems: [counts] };
 
   const warnings: string[] = [];
-  if (!counts) warnings.push('The backup records no counts; the records themselves were verified instead.');
   if (typeof parsed.exportedAt !== 'string') warnings.push('The backup does not say when it was written.');
 
   return {
@@ -303,7 +394,7 @@ export function readBackup(text: string): BackupReadResult {
       format: BACKUP_FORMAT,
       version,
       exportedAt: typeof parsed.exportedAt === 'string' ? parsed.exportedAt : 'unknown',
-      counts: counts ?? actual,
+      counts,
       checksum: expected,
       state: restored,
     },

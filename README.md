@@ -110,12 +110,20 @@ flashings, evidence, measurements, calculations, estimates, quotes, invoices, pa
 allocations, catalogue profiles and the activity log. Records keep their ids, so the
 references between them survive the round trip.
 
-The file carries a format name, a version and an FNV-1a checksum over the payload. A file is
-read in full before anything is restored, and it is refused — with the reason — if the format
-is not this application's, the version is newer than the build, a collection is missing, an
-id is duplicated, a record points at something that is not in the file, the checksum does not
-match, or the declared counts disagree with the records. A backup written by an older build
-that carries records this build no longer stores is refused rather than trimmed.
+The file carries a format name, a version, a count for every collection and an FNV-1a
+checksum over the payload. A file is read in full before anything is restored, and it is
+refused — with the reason — if the format is not this application's, the version is newer
+than the build, a collection is missing, an id is duplicated, a record points at something
+that is not in the file or on another job, a count is missing or does not match, or the
+checksum does not match. A backup written by an older build that carries records this build
+no longer stores is refused rather than trimmed.
+
+The checksum is an accidental-corruption check: it catches a file truncated in transit, mangled
+by a sync client or edited by mistake. It is not a signature and proves nothing about where
+the file came from. Anyone who deliberately edits a backup can recompute the checksum and it
+will match again. It is also unrelated to the geometry fingerprint and the operator approval
+record, which identify a roof and say what was approved rather than whether a file survived
+the trip.
 
 Restoring replaces the workspace through the same single write path as any other change, so
 it is one transaction: if the write fails, the workspace is put back exactly as it was. In a

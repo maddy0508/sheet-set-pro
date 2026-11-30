@@ -122,6 +122,82 @@ function workspace(): AppState {
   };
 }
 
+const TOTALS = { subtotalCents: 100_000, gstCents: 10_000, totalCents: 110_000 };
+
+const QUOTE: AppState['quotes'][number] = {
+  id: 'q1',
+  jobId: 'j1',
+  number: 'Q-0001',
+  revision: 1,
+  status: 'accepted',
+  lines: [],
+  totals: TOTALS,
+  gstApplied: true,
+  gstRateBp: 1000,
+  issuedAt: AT,
+  validUntil: null,
+  fingerprint: 'quote-fp',
+  geometryFingerprint: null,
+  snapshot: null,
+  createdAt: AT,
+};
+
+const INVOICE: AppState['invoices'][number] = {
+  id: 'i1',
+  jobId: 'j1',
+  number: 'INV-0001',
+  quoteId: 'q1',
+  status: 'issued',
+  lines: [],
+  totals: TOTALS,
+  gstRegisteredSnapshot: true,
+  gstRateBp: 1000,
+  issuedAt: AT,
+  dueDate: null,
+  voidReason: null,
+  fingerprint: 'invoice-fp',
+  geometryFingerprint: null,
+  supersededByInvoiceId: null,
+  snapshot: null,
+  createdAt: AT,
+};
+
+const PAYMENT: AppState['payments'][number] = {
+  id: 'pay1',
+  jobId: 'j1',
+  amountCents: 110_000,
+  receivedAt: AT,
+  method: 'bank_transfer',
+  reference: 'EFT',
+  idempotencyKey: 'key-1',
+  createdAt: AT,
+};
+
+const ALLOCATION: AppState['allocations'][number] = {
+  id: 'al1',
+  paymentId: 'pay1',
+  invoiceId: 'i1',
+  amountCents: 110_000,
+  createdAt: AT,
+};
+
+/** The workspace above, plus an accepted quote, an invoice for it, a payment and an allocation. */
+function commercial(): AppState {
+  const base = workspace();
+  return {
+    ...base,
+    quotes: [QUOTE],
+    invoices: [INVOICE],
+    payments: [PAYMENT],
+    allocations: [ALLOCATION],
+  };
+}
+
+function problemsOf(state: AppState): string[] {
+  const result = readBackup(backupJson(createBackup(state, AT)));
+  return result.ok ? [] : result.problems;
+}
+
 describe('creating a backup', () => {
   it('records the format, a version and a count of every collection', () => {
     const backup = createBackup(workspace(), AT);
@@ -206,7 +282,7 @@ describe('reading a backup', () => {
     const result = readBackup(JSON.stringify(tampered));
     expect(result.ok).toBe(false);
     if (result.ok) return;
-    expect(result.problems.join(' ')).toMatch(/jobs: the file claims 99 record\(s\) but contains 1/);
+    expect(result.problems.join(' ')).toMatch(/counts.jobs is 99 but the backup holds 1/);
   });
 
   it('refuses a backup with a record that points at nothing', () => {
@@ -248,6 +324,195 @@ describe('reading a backup', () => {
     if (result.ok) return;
     expect(result.problems.join(' ')).toMatch(/supplierExports/);
     expect(result.problems.join(' ')).toMatch(/nothing was restored|not stored/i);
+  });
+});
+
+describe('referential integrity', () => {
+  it('accepts the commercial chain: quote, invoice, payment and allocation on one job', () => {
+    expect(problemsOf(commercial())).toEqual([]);
+  });
+
+  it('accepts an invoice with no quote and no supersession', () => {
+    const state = commercial();
+    expect(problemsOf({ ...state, invoices: [{ ...INVOICE, quoteId: null, supersededByInvoiceId: null }] })).toEqual([]);
+  });
+
+  it('rejects an invoice naming a quote that is not in the backup', () => {
+    const state = commercial();
+    const problems = problemsOf({ ...state, invoices: [{ ...INVOICE, quoteId: 'q-missing' }] });
+    expect(problems.join(' ')).toMatch(/invoices\[0\] INV-0001 names quote q-missing, which is not in the backup/);
+  });
+
+  it('rejects an invoice naming a quote from another job', () => {
+    const state = commercial();
+    const otherQuote = { ...QUOTE, id: 'q2', jobId: 'j2', number: 'Q-0002' };
+    const problems = problemsOf({
+      ...state,
+      jobs: [...state.jobs, { ...state.jobs[0], id: 'j2', jobNumber: 'J-0002' }],
+      quotes: [QUOTE, otherQuote],
+      invoices: [{ ...INVOICE, quoteId: 'q2' }],
+    });
+    expect(problems.join(' ')).toMatch(/invoices\[0\] INV-0001 names quote q2, which belongs to another job/);
+  });
+
+  it('rejects an invoice naming a superseding invoice that is not in the backup', () => {
+    const state = commercial();
+    const problems = problemsOf({ ...state, invoices: [{ ...INVOICE, supersededByInvoiceId: 'i-missing' }] });
+    expect(problems.join(' ')).toMatch(/invoices\[0\] INV-0001 is superseded by i-missing, which is not in the backup/);
+  });
+
+  it('rejects an invoice naming a superseding invoice from another job', () => {
+    const state = commercial();
+    const replacement = { ...INVOICE, id: 'i2', jobId: 'j2', number: 'INV-0002', status: 'draft' as const };
+    const problems = problemsOf({
+      ...state,
+      jobs: [...state.jobs, { ...state.jobs[0], id: 'j2', jobNumber: 'J-0002' }],
+      invoices: [{ ...INVOICE, supersededByInvoiceId: 'i2' }, replacement],
+    });
+    expect(problems.join(' ')).toMatch(/invoices\[0\] INV-0001 is superseded by i2, which belongs to another job/);
+  });
+
+  it('rejects an invoice that supersedes itself', () => {
+    const state = commercial();
+    const problems = problemsOf({ ...state, invoices: [{ ...INVOICE, supersededByInvoiceId: 'i1' }] });
+    expect(problems.join(' ')).toMatch(/invoices\[0\] INV-0001 names itself as the invoice that superseded it/);
+  });
+
+  it('rejects a measurement whose evidence belongs to another job', () => {
+    const state = workspace();
+    const problems = problemsOf({
+      ...state,
+      jobs: [...state.jobs, { ...state.jobs[0], id: 'j2', jobNumber: 'J-0002' }],
+      evidence: [{ ...state.evidence[0], jobId: 'j2' }],
+    });
+    expect(problems.join(' ')).toMatch(
+      /measurements\[0\] belongs to job j1 but cites evidence e1, which belongs to job j2/,
+    );
+  });
+
+  it('rejects a measurement whose job has no such record', () => {
+    const state = workspace();
+    const problems = problemsOf({ ...state, measurements: [{ ...state.measurements[0], jobId: 'j-missing' }] });
+    expect(problems.join(' ')).toMatch(/measurements\[0\] belongs to job j-missing, which is not in the backup/);
+  });
+
+  it('rejects a job naming a catalogue profile that is not in the backup', () => {
+    const state = workspace();
+    const problems = problemsOf({ ...state, jobs: [{ ...state.jobs[0], profileId: 'profile-missing' }] });
+    expect(problems.join(' ')).toMatch(/jobs\[0\] J-0001 names catalogue profile profile-missing/);
+  });
+
+  it('rejects an allocation naming a payment that is not in the backup', () => {
+    const state = commercial();
+    const problems = problemsOf({ ...state, allocations: [{ ...ALLOCATION, paymentId: 'pay-missing' }] });
+    expect(problems.join(' ')).toMatch(/allocations\[0\] cites payment pay-missing, which is not in the backup/);
+  });
+
+  it('rejects an allocation naming an invoice that is not in the backup', () => {
+    const state = commercial();
+    const problems = problemsOf({ ...state, allocations: [{ ...ALLOCATION, invoiceId: 'i-missing' }] });
+    expect(problems.join(' ')).toMatch(/allocations\[0\] cites invoice i-missing, which is not in the backup/);
+  });
+
+  it('rejects an allocation whose payment and invoice belong to different jobs', () => {
+    const state = commercial();
+    const problems = problemsOf({
+      ...state,
+      jobs: [...state.jobs, { ...state.jobs[0], id: 'j2', jobNumber: 'J-0002' }],
+      invoices: [{ ...INVOICE, jobId: 'j2' }],
+    });
+    expect(problems.join(' ')).toMatch(
+      /allocations\[0\] pays invoice i1 on job j2 from payment pay1 on job j1: an allocation cannot cross jobs/,
+    );
+  });
+
+  it('rejects two payments that share an idempotency key', () => {
+    const state = commercial();
+    const problems = problemsOf({ ...state, payments: [PAYMENT, { ...PAYMENT, id: 'pay2' }] });
+    expect(problems.join(' ')).toMatch(/payments pay1 and pay2 share idempotency key key-1/);
+  });
+
+  it('accepts an activity event whose subject has since been deleted', () => {
+    const state = workspace();
+    expect(
+      problemsOf({
+        ...state,
+        activity: [{ ...state.activity[0], subjectType: 'customer', subjectId: 'deleted-customer' }],
+      }),
+    ).toEqual([]);
+  });
+});
+
+describe('declared counts', () => {
+  const withCounts = (counts: unknown) => {
+    const backup = createBackup(commercial(), AT);
+    return readBackup(JSON.stringify({ ...backup, counts }));
+  };
+
+  it('accepts counts that describe the records exactly', () => {
+    const backup = createBackup(commercial(), AT);
+    const result = readBackup(backupJson(backup));
+    expect(result.ok).toBe(true);
+  });
+
+  it('refuses a counts object missing a collection', () => {
+    const backup = createBackup(commercial(), AT);
+    const { jobs: _dropped, ...rest } = backup.counts;
+    const result = withCounts(rest);
+    expect(result.ok).toBe(false);
+    if (result.ok) return;
+    expect(result.problems.join(' ')).toMatch(/counts has no jobs entry/);
+  });
+
+  it('refuses a counts object with an unexpected collection', () => {
+    const result = withCounts({ ...createBackup(commercial(), AT).counts, ghosts: 0 });
+    expect(result.ok).toBe(false);
+    if (result.ok) return;
+    expect(result.problems.join(' ')).toMatch(/counts names ghosts, which is not a collection/);
+  });
+
+  it('refuses a negative count', () => {
+    const result = withCounts({ ...createBackup(commercial(), AT).counts, jobs: -1 });
+    expect(result.ok).toBe(false);
+    if (result.ok) return;
+    expect(result.problems.join(' ')).toMatch(/counts.jobs is -1, which is not a whole number of records/);
+  });
+
+  it('refuses a fractional count', () => {
+    const result = withCounts({ ...createBackup(commercial(), AT).counts, jobs: 1.5 });
+    expect(result.ok).toBe(false);
+    if (result.ok) return;
+    expect(result.problems.join(' ')).toMatch(/counts.jobs is 1.5/);
+  });
+
+  it('refuses a count written as a string', () => {
+    const result = withCounts({ ...createBackup(commercial(), AT).counts, jobs: '1' });
+    expect(result.ok).toBe(false);
+    if (result.ok) return;
+    expect(result.problems.join(' ')).toMatch(/counts.jobs is "1"/);
+  });
+
+  it('refuses a null count', () => {
+    const result = withCounts({ ...createBackup(commercial(), AT).counts, jobs: null });
+    expect(result.ok).toBe(false);
+    if (result.ok) return;
+    expect(result.problems.join(' ')).toMatch(/counts.jobs is null/);
+  });
+
+  it('refuses a count that disagrees with the records', () => {
+    const result = withCounts({ ...createBackup(commercial(), AT).counts, jobs: 2 });
+    expect(result.ok).toBe(false);
+    if (result.ok) return;
+    expect(result.problems.join(' ')).toMatch(/counts.jobs is 2 but the backup holds 1/);
+  });
+
+  it('refuses a backup with no counts at all', () => {
+    const backup = createBackup(commercial(), AT);
+    const { counts: _dropped, ...withoutCounts } = backup;
+    const result = readBackup(JSON.stringify(withoutCounts));
+    expect(result.ok).toBe(false);
+    if (result.ok) return;
+    expect(result.problems.join(' ')).toMatch(/no counts/);
   });
 });
 
