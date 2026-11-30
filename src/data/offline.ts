@@ -96,6 +96,14 @@ export function normaliseState(saved: AppState): AppState {
     operatorApprovedSnapshotId: job.operatorApprovedSnapshotId ?? null,
   }));
   merged.planes = merged.planes.map((plane) => ({ ...plane, eaveOverhangMm: plane.eaveOverhangMm ?? null }));
+  // Website and logo arrived with the editable business settings. A workspace saved before that
+  // has neither, and "not recorded" is the truth for it: the document keeps using the bundled logo.
+  merged.company = {
+    ...base.company,
+    ...merged.company,
+    website: merged.company.website ?? null,
+    logoDataUrl: merged.company.logoDataUrl ?? null,
+  };
 
   // Catalogue verification added `archivedAt` and `verifiedAt`. A product saved before that has
   // neither, and every reader treats a non-null value as "archived", so the whole catalogue would

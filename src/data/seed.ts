@@ -133,6 +133,8 @@ export function createInitialState(): AppState {
       address: null,
       email: null,
       phone: null,
+      website: null,
+      logoDataUrl: null,
       labourRateCentsPerM2: 4500,
       labourCostCentsPerM2: null,
       defaultMarginBp: 2500,

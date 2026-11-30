@@ -32,7 +32,7 @@ declare
 begin
   v_result := public.save_workspace(
     '00000000-0000-4000-8000-000000000001',
-    '{"id":"00000000-0000-4000-8000-000000000001","display_name":"Atomic Test Roofing","abn":"12345678901"}'::jsonb,
+    '{"id":"00000000-0000-4000-8000-000000000001","display_name":"Atomic Test Roofing","abn":"12345678901","website":"https://atomic.example.invalid","logo_data_url":"data:image/png;base64,iVBORw0KGgo="}'::jsonb,
     $j${
       "customers": [{
         "id": "c0000000-0000-4000-8000-000000000001",
@@ -151,6 +151,36 @@ select tests.expect_count(
   $q$select 1 from public.businesses
       where id = '00000000-0000-4000-8000-000000000001'
         and display_name = 'Atomic Test Roofing' and abn = '12345678901'$q$,
+  1
+);
+
+select tests.expect_count(
+  'a successful save writes the website and the logo',
+  $q$select 1 from public.businesses
+      where id = '00000000-0000-4000-8000-000000000001'
+        and website = 'https://atomic.example.invalid'
+        and logo_data_url = 'data:image/png;base64,iVBORw0KGgo='$q$,
+  1
+);
+
+-- A save that does not mention the website or the logo leaves them as they are, so an older
+-- client cannot wipe details it does not know about.
+do $$
+begin
+  perform public.save_workspace(
+    '00000000-0000-4000-8000-000000000001',
+    '{"display_name":"Atomic Test Roofing"}'::jsonb,
+    '{}'::jsonb,
+    '{}'::jsonb
+  );
+end $$;
+
+select tests.expect_count(
+  'a save that omits the website and logo keeps the stored ones',
+  $q$select 1 from public.businesses
+      where id = '00000000-0000-4000-8000-000000000001'
+        and website = 'https://atomic.example.invalid'
+        and logo_data_url = 'data:image/png;base64,iVBORw0KGgo='$q$,
   1
 );
 

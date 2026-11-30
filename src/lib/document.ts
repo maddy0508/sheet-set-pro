@@ -16,7 +16,8 @@ export type CommercialDocument = {
   issuedAt: string | null;
   validUntil: string | null;
   dueDate: string | null;
-  business: { name: string; detail: string[] };
+  /** `logoDataUrl` is optional: documents issued before it existed have none. */
+  business: { name: string; detail: string[]; logoDataUrl?: string | null };
   customer: { name: string; detail: string[] };
   job: { title: string; site: string; number: string };
   lines: DocumentSnapshot['lines'];
@@ -41,7 +42,9 @@ function businessBlock(company: Company): CommercialDocument['business'] {
       company.address ?? 'Business address not confirmed',
       company.abn ? `ABN ${company.abn}` : 'ABN not confirmed',
       [company.phone, company.email].filter(Boolean).join(' · ') || 'Contact details not confirmed',
+      company.website ?? '',
     ].filter(Boolean),
+    logoDataUrl: company.logoDataUrl ?? null,
   };
 }
 

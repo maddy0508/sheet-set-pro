@@ -11,7 +11,7 @@ import {
   quoteDocument,
   verifyDocument,
 } from '@/lib/document';
-import { renderPdf } from '@/lib/pdf';
+import { dataUrlBytes, documentLogo, renderPdf } from '@/lib/pdf';
 
 const company: Company = {
   id: 'company-1',
@@ -502,5 +502,63 @@ describe('the logo that ships with the app', () => {
     const parsed = await PDFDocument.load(await renderPdf(doc, { logo: new Uint8Array(bytes) }));
     expect(imageCount(parsed)).toBe(1);
     expect(pdfText(parsed)).toContain('Q-0003');
+  });
+});
+
+/** A one-pixel PNG, which is all the renderer needs to prove it embedded something. */
+const LOGO_DATA_URL =
+  'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==';
+
+describe('business details the operator can edit', () => {
+  const stated: Company = {
+    ...company,
+    legalName: "Mitchell's Metal Roofing Pty Ltd",
+    abn: '00000000000',
+    address: '1 Example Street, Bendigo VIC 3550',
+    phone: '03 5000 0000',
+    email: 'office@example.invalid',
+    website: 'https://example.invalid',
+    logoDataUrl: LOGO_DATA_URL,
+  };
+
+  it('prints the website under the contact line', () => {
+    const doc = quoteDocument({ quote: draftQuote, job, customer, company: stated, catalogueVerified: false });
+    expect(doc.business.detail).toContain('https://example.invalid');
+    expect(doc.business.detail[doc.business.detail.length - 1]).toBe('https://example.invalid');
+  });
+
+  it('captures the logo with the document and keeps it when the business changes later', () => {
+    const snapshot = captureQuoteSnapshot({ quote: draftQuote, job, customer, company: stated, catalogueVerified: false });
+    expect(snapshot.business.logoDataUrl).toBe(LOGO_DATA_URL);
+
+    const issued: Quote = { ...draftQuote, snapshot, fingerprint: snapshot.fingerprint };
+    const afterRebrand = { ...stated, logoDataUrl: null, website: null, displayName: 'Rebranded Pty Ltd' };
+    const doc = quoteDocument({ quote: issued, job, customer, company: afterRebrand, catalogueVerified: false });
+
+    expect(doc.business.logoDataUrl).toBe(LOGO_DATA_URL);
+    expect(doc.business.detail).toContain('https://example.invalid');
+    expect(doc.business.name).toBe("Mitchell's Metal Roofing");
+  });
+
+  it('falls back to the bundled logo for a document issued before a logo was set', () => {
+    const legacy = { ...quote.snapshot!, business: { name: 'Old', detail: [] } };
+    const doc = quoteDocument({ quote: { ...quote, snapshot: legacy }, job, customer, company, catalogueVerified: false });
+    expect(doc.business.logoDataUrl).toBeUndefined();
+  });
+
+  it('reads a stored logo back as bytes and refuses anything that is not an image', () => {
+    const bytes = dataUrlBytes(LOGO_DATA_URL)!;
+    expect(Array.from(bytes.subarray(0, 4))).toEqual([0x89, 0x50, 0x4e, 0x47]);
+    expect(dataUrlBytes('data:text/plain;base64,aGVsbG8=')).toBeNull();
+    expect(dataUrlBytes('https://example.invalid/logo.png')).toBeNull();
+    expect(dataUrlBytes('data:image/png;base64,***')).toBeNull();
+  });
+
+  it('gives the renderer the logo the document was issued with', async () => {
+    const doc = quoteDocument({ quote: draftQuote, job, customer, company: stated, catalogueVerified: false });
+    const bytes = await documentLogo(doc);
+    expect(bytes && bytes.byteLength).toBeGreaterThan(0);
+    const parsed = await PDFDocument.load(await renderPdf(doc, { logo: bytes }));
+    expect(imageCount(parsed)).toBe(1);
   });
 });

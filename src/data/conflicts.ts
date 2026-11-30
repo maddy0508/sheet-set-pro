@@ -1,5 +1,6 @@
 import type { KeyValueStore, QueuedSave, SavePayload } from './offline';
 import type { ConflictKind, SaveFailure } from './saveFailure';
+import { commercialDraftsIn, type CommercialKind } from '@/domain/commercialRecovery';
 
 /**
  * The operator's refused work, kept on the device.
@@ -16,10 +17,10 @@ export const CONFLICTS_KEY = 'sheet-set-pro.conflicts.v1';
 export const RESOLVED_CONFLICT_LIMIT = 10;
 
 export type ConflictStatus = 'open' | 'reviewing' | 'resolved';
-export type ConflictResolution = 'discarded' | 'reapplied';
+export type ConflictResolution = 'discarded' | 'reapplied' | 'rederived';
 
 export type LocalProposal = {
-  kind: 'geometry-revision' | 'other';
+  kind: 'geometry-revision' | 'commercial-draft' | 'other';
   /** The revision number the local work would have taken, when it was a roof revision. */
   revision: number | null;
   planeCount: number | null;
@@ -29,6 +30,17 @@ export type LocalProposal = {
   /** The tables the change wrote, named for the operator. */
   tables: string[];
   label: string;
+  /** Set when the refused change carried a draft estimate or a draft quote. */
+  commercial: CommercialSummary | null;
+};
+
+export type CommercialSummary = {
+  kind: CommercialKind;
+  /** "Estimate revision 3" or "Draft quote Q-0004". */
+  label: string;
+  lineCount: number;
+  labourCents: number;
+  totalCents: number;
 };
 
 export type ServerRevision = {
@@ -154,6 +166,20 @@ export function localProposalOf(payload: SavePayload): LocalProposal {
   const tables = [...Object.keys(payload.upserts), ...Object.keys(payload.deletes)];
   const row = revisionRowOf(payload);
   if (!row) {
+    const commercial = commercialSummaryOf(payload);
+    if (commercial) {
+      return {
+        kind: 'commercial-draft',
+        revision: null,
+        planeCount: null,
+        slopeAreaMm2: null,
+        fingerprint: null,
+        outlinePoints: null,
+        tables,
+        label: commercial.label,
+        commercial,
+      };
+    }
     return {
       kind: 'other',
       revision: null,
@@ -163,6 +189,7 @@ export function localProposalOf(payload: SavePayload): LocalProposal {
       outlinePoints: null,
       tables,
       label: tables.length > 0 ? tables.join(', ') : 'No changes',
+      commercial: null,
     };
   }
 
@@ -178,6 +205,34 @@ export function localProposalOf(payload: SavePayload): LocalProposal {
     outlinePoints: outline,
     tables,
     label: `Geometry revision ${count(row.revision) ?? '?'}`,
+    commercial: null,
+  };
+}
+
+/** A refused change that carried a draft estimate or draft quote, described in money. */
+function commercialSummaryOf(payload: SavePayload): CommercialSummary | null {
+  const [draft] = commercialDraftsIn(payload.upserts);
+  if (!draft) return null;
+  const lines = Array.isArray(draft.row.lines) ? (draft.row.lines as Record<string, unknown>[]) : [];
+  const totals = (draft.row.totals ?? {}) as { totalCents?: unknown };
+  const sum = lines.reduce((total, line) => {
+    const qty = count(line.qtyMicro) ?? 0;
+    const price = count(line.unitPriceCents) ?? 0;
+    return total + Math.round((qty * price) / 1_000_000);
+  }, 0);
+  const labour = count(draft.row.labour_cents) ?? 0;
+  const totalCents = count(totals.totalCents) ?? sum + labour;
+  const revision = count(draft.row.revision);
+  const number = text(draft.row.number);
+  return {
+    kind: draft.kind,
+    label:
+      draft.kind === 'estimate'
+        ? `Estimate revision ${revision ?? '?'}`
+        : `Draft quote ${number ?? `revision ${revision ?? '?'}`}`,
+    lineCount: lines.length,
+    labourCents: labour,
+    totalCents,
   };
 }
 

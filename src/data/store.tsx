@@ -59,7 +59,21 @@ import {
   stampCatalogueRevision,
   verifyProfile,
 } from '@/domain/catalogue';
-import { computeTotals } from '@/domain/pricing';
+import { computeTotals, applyMargin } from '@/domain/pricing';
+import {
+  commercialDraftsIn,
+  diffProposals,
+  proposalFromEstimate,
+  proposalFromQuote,
+  rebuildBlockers,
+  rederiveProposal,
+  totalsFor,
+  type CommercialDiff,
+  type CommercialProposal,
+  type CurrentPricing,
+  type RederiveStrategy,
+} from '@/domain/commercialRecovery';
+import { computeJob } from '@/lib/jobCalc';
 import {
   checkAllocation,
   checkInvoiceVoid,
@@ -67,7 +81,7 @@ import {
   checkPaymentFitsInvoices,
   decideGst,
 } from '@/domain/commercial';
-import { fingerprint, formatAreaM2 } from '@/domain/units';
+import { fingerprint, formatAreaM2, MM_PER_M } from '@/domain/units';
 import {
   GeometryRevisionError,
   acceptRevision,
@@ -301,6 +315,19 @@ export type Actions = {
   discardConflict: (conflictId: string) => { ok: boolean; message?: string };
   /** Keeps both versions and records that the operator is comparing them. */
   reviewConflict: (conflictId: string, note?: string) => { ok: boolean; message?: string };
+  /**
+   * Rebuilds a refused draft estimate or draft quote against the job as it stands now, and
+   * returns the difference. Nothing is written: the operator accepts the result separately.
+   */
+  rederiveConflict: (
+    conflictId: string,
+    strategy: RederiveStrategy,
+  ) => { ok: boolean; message?: string; diff?: CommercialDiff };
+  /** Writes the rebuilt draft as a new estimate revision, then closes the conflict. */
+  acceptRederive: (
+    conflictId: string,
+    strategy: RederiveStrategy,
+  ) => { ok: boolean; message?: string; estimateId?: string };
   /** Replaces the workspace with a verified backup. Refused or failed restores change nothing. */
   restoreWorkspace: (backup: WorkspaceBackup) => Promise<{ ok: boolean; message?: string }>;
   resetWorkspace: () => void;
@@ -328,6 +355,66 @@ function defaultProfileId(state: AppState): string | null {
   return (verified ?? usable[0])?.id ?? null;
 }
 
+/** The draft a refused payload carried, in the shape the recovery works with. */
+function commercialProposalOf(payload: { upserts: Record<string, Record<string, unknown>[]> }): CommercialProposal | null {
+  const [draft] = commercialDraftsIn(payload.upserts);
+  if (!draft) return null;
+  try {
+    if (draft.kind === 'estimate') {
+      return proposalFromEstimate(TABLE_PLANS.estimates.fromRow(draft.row) as Estimate);
+    }
+    return proposalFromQuote(TABLE_PLANS.quotes.fromRow(draft.row) as Quote);
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * What this job prices at today: current roof, current specification, current labour rate, with
+ * the margin the refused draft used. A draft cannot be rebuilt from data that is not there, so
+ * the missing piece is reported instead of priced as zero.
+ */
+function currentPricingFor(state: AppState, jobId: string, marginBp: number): CurrentPricing {
+  const gstApplied = state.company.gstRegistered === true;
+  const base: CurrentPricing = {
+    lines: [],
+    labourCents: 0,
+    areaMm2: 0,
+    gstApplied,
+    gstRateBp: state.company.gstRateBp,
+    blockers: [],
+  };
+  const job = state.jobs.find((candidate) => candidate.id === jobId);
+  if (!job) return { ...base, blockers: rebuildBlockers('missing-job') };
+  const planes = state.planes.filter((plane) => plane.jobId === jobId);
+  if (planes.length === 0) return { ...base, blockers: rebuildBlockers('no-roof') };
+  const profile = profileFor(state, job) ?? null;
+  if (!profile) return { ...base, blockers: rebuildBlockers('no-product') };
+
+  const computation = computeJob({
+    job,
+    planes,
+    flashings: state.flashings.filter((flashing) => flashing.jobId === jobId),
+    measurements: state.measurements.filter((measurement) => measurement.jobId === jobId),
+    profile,
+  });
+  const lines: DocLine[] = computation.bom.lines.map((line) => ({
+    key: line.key,
+    description: line.description,
+    qtyMicro: line.quantityMicro,
+    unit: line.unit,
+    unitPriceCents: applyMargin(line.unitPriceCents, marginBp),
+    isPlaceholder: line.isPlaceholder,
+  }));
+  const areaM2Micro = Math.round((computation.areaMm2 / (MM_PER_M * MM_PER_M)) * 1_000_000);
+  return {
+    ...base,
+    lines,
+    labourCents: Math.round((areaM2Micro * state.company.labourRateCentsPerM2) / 1_000_000),
+    areaMm2: computation.areaMm2,
+  };
+}
+
 function buildEstimate(
   state: AppState,
   jobId: string,
@@ -335,10 +422,6 @@ function buildEstimate(
   marginBp: number,
   labourCents: number,
 ): Estimate {
-  const totals = computeTotals(
-    lines.map((line) => ({ qtyMicro: line.qtyMicro, unitPriceCents: line.unitPriceCents })),
-    { gstRateBp: state.company.gstRateBp, gstApplied: state.company.gstRegistered === true },
-  );
   return {
     id: uid(),
     jobId,
@@ -346,11 +429,10 @@ function buildEstimate(
     lines,
     marginBp,
     labourCents,
-    totals: {
-      subtotalCents: totals.subtotalCents + labourCents,
-      gstCents: totals.gstCents,
-      totalCents: totals.totalCents + labourCents,
-    },
+    totals: totalsFor(lines, labourCents, {
+      gstApplied: state.company.gstRegistered === true,
+      gstRateBp: state.company.gstRateBp,
+    }),
     fingerprint: fingerprint({ lines, marginBp, labourCents }),
     createdAt: nowIso(),
     updatedAt: nowIso(),
@@ -1786,6 +1868,77 @@ export function AppStoreProvider({ children }: { children: ReactNode }) {
           );
         }
         return outcome;
+      },
+
+      /**
+       * Rebuilds a refused draft against the job as it stands today and returns the difference.
+       * Reading the current roof, specification, labour rate and GST is the whole point: the draft
+       * was priced from data that has since moved. Nothing is written until `acceptRederive`.
+       */
+      rederiveConflict: (conflictId, strategy) => {
+        const store = deviceStore.current;
+        const conflict = readConflicts(store).find((candidate) => candidate.id === conflictId);
+        if (!conflict) return { ok: false, message: 'That conflict is no longer held on this device.' };
+        if (conflict.status === 'resolved') return { ok: false, message: 'That conflict has already been resolved.' };
+        const proposal = commercialProposalOf(conflict.payload);
+        if (!proposal) {
+          return {
+            ok: false,
+            message: 'This change is not a draft estimate or draft quote, so there is nothing to re-derive.',
+          };
+        }
+        const pricing = currentPricingFor(stateRef.current, proposal.jobId, proposal.marginBp);
+        const after = rederiveProposal(proposal, pricing, strategy);
+        return { ok: true, diff: diffProposals(proposal, after, pricing.blockers) };
+      },
+
+      /**
+       * Writes the rebuilt draft as a new estimate revision. The refused proposal is never edited
+       * and never re-issued: the new revision is a draft the operator still has to release through
+       * the normal route, which is where approval, GST confirmation and duplicate checks live.
+       */
+      acceptRederive: (conflictId, strategy) => {
+        const store = deviceStore.current;
+        const conflict = readConflicts(store).find((candidate) => candidate.id === conflictId);
+        if (!conflict) return { ok: false, message: 'That conflict is no longer held on this device.' };
+        if (conflict.status === 'resolved') return { ok: false, message: 'That conflict has already been resolved.' };
+        const proposal = commercialProposalOf(conflict.payload);
+        if (!proposal) {
+          return { ok: false, message: 'This change is not a draft estimate or draft quote, so it cannot be re-derived.' };
+        }
+        const pricing = currentPricingFor(stateRef.current, proposal.jobId, proposal.marginBp);
+        const after = rederiveProposal(proposal, pricing, strategy);
+        const diff = diffProposals(proposal, after, pricing.blockers);
+        if (diff.blockers.length > 0) {
+          return { ok: false, message: diff.blockers.join(' ') };
+        }
+
+        let estimate: Estimate | null = null;
+        commit((prev) => {
+          if (!prev.jobs.some((job) => job.id === proposal.jobId)) return prev;
+          const saved = buildEstimate(prev, proposal.jobId, diff.after.lines, proposal.marginBp, diff.after.labourCents);
+          estimate = saved;
+          return {
+            ...prev,
+            estimates: [saved, ...prev.estimates],
+            activity: withActivity(
+              prev,
+              'estimate.rederived',
+              'estimate',
+              saved.id,
+              `${proposal.label} was refused by the database and re-derived from current data as estimate revision ${saved.revision}. It is a draft: nothing has been issued.`,
+            ),
+          };
+        });
+        if (!estimate) return { ok: false, message: 'That job is no longer part of this workspace.' };
+
+        const savedEstimate: Estimate = estimate;
+        setConflictList(
+          resolveConflict(store, conflictId, 'rederived', {
+            note: `Re-derived from current data as estimate revision ${savedEstimate.revision}.`,
+          }),
+        );
+        return { ok: true, estimateId: savedEstimate.id };
       },
 
       discardConflict: (conflictId) => {

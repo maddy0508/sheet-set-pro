@@ -15,6 +15,12 @@ export type Company = {
   address: string | null;
   email: string | null;
   phone: string | null;
+  website: string | null;
+  /**
+   * The operator's own logo, as a data URL. Null means the document uses the asset shipped with
+   * the application, which is what an unconfigured workspace shows.
+   */
+  logoDataUrl: string | null;
   labourRateCentsPerM2: number;
   /** What an installed square metre costs the business. Null until the operator records it. */
   labourCostCentsPerM2: number | null;
@@ -205,7 +211,8 @@ export type DocumentSnapshot = {
   issuedAt: string | null;
   validUntil: string | null;
   dueDate: string | null;
-  business: { name: string; detail: string[] };
+  /** `logoDataUrl` is the logo in force when the document was issued; null means the bundled one. */
+  business: { name: string; detail: string[]; logoDataUrl?: string | null };
   customer: { name: string; detail: string[] };
   job: { title: string; site: string; number: string };
   lines: {

@@ -307,9 +307,32 @@ export async function renderPdf(doc: CommercialDocument, options: PdfOptions = {
   return pdf.save({ useObjectStreams: false });
 }
 
+/**
+ * The logo that belongs on this document: the one captured when it was issued, or the asset
+ * shipped with the application for documents that predate an operator-supplied logo.
+ */
+export async function documentLogo(doc: CommercialDocument): Promise<Uint8Array | null> {
+  const stored = doc.business.logoDataUrl ? dataUrlBytes(doc.business.logoDataUrl) : null;
+  return stored ?? (await loadBrandLogo());
+}
+
+/** A `data:image/...;base64,...` URL as bytes. Anything else is not an image we can draw. */
+export function dataUrlBytes(dataUrl: string): Uint8Array | null {
+  const match = /^data:image\/(png|jpe?g);base64,([A-Za-z0-9+/=\s]+)$/.exec(dataUrl.trim());
+  if (!match) return null;
+  try {
+    const binary = atob(match[2].replace(/\s/g, ''));
+    const bytes = new Uint8Array(binary.length);
+    for (let index = 0; index < binary.length; index += 1) bytes[index] = binary.charCodeAt(index);
+    return bytes;
+  } catch {
+    return null;
+  }
+}
+
 /** Builds the PDF and hands it to the browser as a download. */
 export async function downloadPdf(doc: CommercialDocument): Promise<void> {
-  const bytes = await renderPdf(doc, { logo: await loadBrandLogo() });
+  const bytes = await renderPdf(doc, { logo: await documentLogo(doc) });
   const buffer = bytes.slice().buffer as ArrayBuffer;
   const blob = new Blob([buffer], { type: 'application/pdf' });
   const url = URL.createObjectURL(blob);

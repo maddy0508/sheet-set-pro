@@ -2,9 +2,11 @@ import { useState } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
 import { useStore } from '@/data/store';
 import { unresolvedConflicts, type QueuedConflict } from '@/data/conflicts';
-import { formatAreaM2 } from '@/domain/units';
+import type { CommercialDiff, RederiveStrategy } from '@/domain/commercialRecovery';
+import { formatAreaM2, formatCents } from '@/domain/units';
 import { Badge, Card, EmptyState, Modal, PageHead } from '@/ui';
 import { IconAlert, IconArrowRight } from '@/ui/icons';
+import { RedriveDialog } from './conflicts/RedriveDialog';
 
 /**
  * Where a refused offline change is recovered.
@@ -42,7 +44,16 @@ function LocalSide({ conflict }: { conflict: QueuedConflict }) {
   return (
     <div>
       <div className="eyebrow">Kept on this device</div>
-      {local.kind === 'geometry-revision' ? (
+      {local.kind === 'commercial-draft' && local.commercial ? (
+        <ul className="small" style={{ margin: '6px 0 0', paddingLeft: 18, lineHeight: 1.7 }}>
+          <li>
+            <strong>{local.commercial.label}</strong> · {local.commercial.lineCount} line
+            {local.commercial.lineCount === 1 ? '' : 's'}
+          </li>
+          <li>Labour {formatCents(local.commercial.labourCents)}</li>
+          <li>Total {formatCents(local.commercial.totalCents)}</li>
+        </ul>
+      ) : local.kind === 'geometry-revision' ? (
         <ul className="small" style={{ margin: '6px 0 0', paddingLeft: 18, lineHeight: 1.7 }}>
           <li>
             <strong>Revision {local.revision ?? '?'}</strong> · {local.planeCount ?? '—'} plane
@@ -112,6 +123,10 @@ export function ConflictsPage() {
   const navigate = useNavigate();
   const [discarding, setDiscarding] = useState<QueuedConflict | null>(null);
   const [message, setMessage] = useState<string | null>(null);
+  const [redriving, setRedriving] = useState<QueuedConflict | null>(null);
+  const [redriveDiff, setRedriveDiff] = useState<CommercialDiff | null>(null);
+  const [strategy, setStrategy] = useState<RederiveStrategy>('current-prices');
+  const [savingRedrive, setSavingRedrive] = useState(false);
 
   const open = unresolvedConflicts(conflicts);
   const resolved = conflicts.filter((conflict) => conflict.status === 'resolved');
@@ -125,6 +140,39 @@ export function ConflictsPage() {
     }
     setMessage('Reapplied as a new draft revision. Accept and approve it on the job as normal.');
     if (conflict.jobId) navigate(`/jobs/${conflict.jobId}?tab=outline`);
+  };
+
+  const startRedrive = (conflict: QueuedConflict, next: RederiveStrategy) => {
+    const outcome = actions.rederiveConflict(conflict.id, next);
+    if (!outcome.ok || !outcome.diff) {
+      setMessage(outcome.message ?? 'The draft could not be re-derived.');
+      return;
+    }
+    setRedriving(conflict);
+    setRedriveDiff(outcome.diff);
+    setStrategy(next);
+    setMessage(null);
+  };
+
+  const changeStrategy = (next: RederiveStrategy) => {
+    setStrategy(next);
+    if (redriving) startRedrive(redriving, next);
+  };
+
+  const acceptRedrive = () => {
+    if (!redriving) return;
+    setSavingRedrive(true);
+    const outcome = actions.acceptRederive(redriving.id, strategy);
+    setSavingRedrive(false);
+    if (!outcome.ok) {
+      setMessage(outcome.message ?? 'The rebuilt draft could not be saved.');
+      return;
+    }
+    const jobId = redriving.jobId;
+    setRedriving(null);
+    setRedriveDiff(null);
+    setMessage('Re-derived and saved as a new draft revision. Issue it from the job when you are ready.');
+    if (jobId) navigate(`/jobs/${jobId}?tab=commercial`);
   };
 
   const discard = () => {
@@ -159,6 +207,7 @@ export function ConflictsPage() {
         open.map((conflict) => {
           const job = jobOf(conflict);
           const isRevision = conflict.local.kind === 'geometry-revision';
+          const isCommercial = conflict.local.kind === 'commercial-draft';
           return (
             <Card
               key={conflict.id}
@@ -208,6 +257,15 @@ export function ConflictsPage() {
                     Reapply as a new revision
                     <IconArrowRight size={14} />
                   </button>
+                ) : isCommercial ? (
+                  <button
+                    type="button"
+                    className="btn btn-primary btn-sm"
+                    onClick={() => startRedrive(conflict, 'current-prices')}
+                  >
+                    Re-derive from current data
+                    <IconArrowRight size={14} />
+                  </button>
                 ) : (
                   job && (
                     <Link className="btn btn-secondary btn-sm" to={`/jobs/${job.id}`}>
@@ -231,6 +289,13 @@ export function ConflictsPage() {
                   Use the database version
                 </button>
               </div>
+              {isCommercial && (
+                <p className="small faint" style={{ margin: '10px 0 0' }}>
+                  Re-deriving prices the preserved line structure against the current roof, specification, labour rate
+                  and GST setting. You see every difference before anything is saved, and the result is a draft: it is
+                  never issued from this screen.
+                </p>
+              )}
               {isRevision && (
                 <p className="small faint" style={{ margin: '10px 0 0' }}>
                   Reapplying creates a new draft revision from your preserved outline, numbered after the database’s
@@ -268,9 +333,11 @@ export function ConflictsPage() {
                     <td className="small">
                       {conflict.resolution === 'reapplied'
                         ? 'Reapplied as a new revision'
-                        : conflict.note === 'Already applied by the database.'
-                          ? 'Already in the database'
-                          : 'Discarded; database version kept'}
+                        : conflict.resolution === 'rederived'
+                          ? 'Re-derived as a new draft'
+                          : conflict.note === 'Already applied by the database.'
+                            ? 'Already in the database'
+                            : 'Discarded; database version kept'}
                     </td>
                   </tr>
                 );
@@ -279,6 +346,19 @@ export function ConflictsPage() {
           </table>
         </Card>
       )}
+
+      <RedriveDialog
+        open={redriving !== null}
+        diff={redriveDiff}
+        busy={savingRedrive}
+        strategy={strategy}
+        onClose={() => {
+          setRedriving(null);
+          setRedriveDiff(null);
+        }}
+        onAccept={acceptRedrive}
+        onStrategy={changeStrategy}
+      />
 
       <Modal
         open={discarding !== null}
