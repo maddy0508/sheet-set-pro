@@ -5,6 +5,7 @@ import {
   AiServiceUnavailable,
   analyseRoofImage,
   describeHealth,
+  describeModels,
   parseAnalysisResult,
   probeAiService,
   type AiHealth,
@@ -178,5 +179,23 @@ describe('roof analysis', () => {
     await expect(
       analyseRoofImage({ baseUrl, jobId: 'job-1', file: new Blob(['x']) }),
     ).rejects.toThrow(/too many pixels/);
+  });
+});
+
+describe('recording which models produced an analysis', () => {
+  it('names each model with the licence it was recorded under', () => {
+    expect(
+      describeModels([
+        { kind: 'detector', name: 'GroundingDINO', version: 'swint-ogc', license: 'Apache-2.0' },
+        { kind: 'segmenter', name: 'SAM 2.1', version: '2.1-hiera-large' },
+        { kind: 'vision', name: 'Qwen3-VL-8B-Instruct', version: '8B-Instruct', license: '  ' },
+      ]),
+    ).toBe(
+      'GroundingDINO swint-ogc (licence Apache-2.0), SAM 2.1 2.1-hiera-large (licence not recorded), Qwen3-VL-8B-Instruct 8B-Instruct (licence not recorded)',
+    );
+  });
+
+  it('says so when no model was recorded at all', () => {
+    expect(describeModels([])).toBe('no model recorded');
   });
 });

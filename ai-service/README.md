@@ -45,6 +45,23 @@ SSP_AI_DINO_CONFIG=/srv/ssp-ai/GroundingDINO/groundingdino/config/GroundingDINO_
 SSP_AI_LLAMA_URL=http://127.0.0.1:8081
 ```
 
+## Model licences
+
+Every analysis records the models that produced it. Each adapter also reports the licence its
+weights were supplied under, taken from the environment rather than assumed here:
+
+```
+SSP_AI_DINO_LICENSE=        # GroundingDINO weights
+SSP_AI_SAM2_LICENSE=        # SAM 2.1 weights
+SSP_AI_VISION_LICENSE=      # Qwen3-VL weights
+```
+
+Until someone sets these, the licence reads `not recorded` in the measurement evidence the
+application writes, which is the honest state: the code licences of these projects do not by
+themselves say what the published weight files may be used for. Confirm each one with the supplier
+before distributing the service commercially, and record the answer in these variables so it
+travels with every analysis.
+
 ## Run
 
 ```bash

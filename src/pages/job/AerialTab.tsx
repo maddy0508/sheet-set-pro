@@ -11,6 +11,7 @@ import {
   type AiHealth,
   type AnalysisResult,
   type Candidate,
+  describeModels,
 } from '@/data/aiService';
 import {
   assessAerialQuality,
@@ -232,7 +233,7 @@ export function AerialTab({ job }: { job: Job }) {
 
   function recordEvidence() {
     if (!result || !image || measurements.length === 0 || !quality) return;
-    const models = result.provenance.map((model) => `${model.name} ${model.version}`).join(', ') || 'no model recorded';
+    const models = describeModels(result.provenance);
     const summary = measurements
       .map(
         (item) =>

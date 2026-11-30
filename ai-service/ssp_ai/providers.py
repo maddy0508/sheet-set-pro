@@ -79,6 +79,7 @@ class GroundingDinoDetector:
             name="GroundingDINO",
             version=os.environ.get("SSP_AI_DINO_VERSION", "swint-ogc"),
             runtime="torch (in-process)",
+            license=os.environ.get("SSP_AI_DINO_LICENSE") or None,
         )
 
     def available(self) -> tuple[bool, str]:
@@ -144,7 +145,11 @@ class Sam2Segmenter:
 
     def provenance(self) -> ModelProvenance:
         return ModelProvenance(
-            kind="segmenter", name="SAM 2.1", version="2.1-hiera-large", runtime="torch (in-process)"
+            kind="segmenter",
+            name="SAM 2.1",
+            version="2.1-hiera-large",
+            runtime="torch (in-process)",
+            license=os.environ.get("SSP_AI_SAM2_LICENSE") or None,
         )
 
     def available(self) -> tuple[bool, str]:
@@ -202,6 +207,7 @@ class LlamaQwenVision:
             version=os.environ.get("SSP_AI_VISION_VERSION", "8B-Instruct"),
             quantisation=os.environ.get("SSP_AI_VISION_QUANTISATION", DEFAULT_VISION_QUANTISATION),
             runtime=f"llama.cpp server at {self.base_url}",
+            license=os.environ.get("SSP_AI_VISION_LICENSE") or None,
         )
 
     def available(self) -> tuple[bool, str]:

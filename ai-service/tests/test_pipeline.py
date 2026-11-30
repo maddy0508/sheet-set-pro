@@ -191,6 +191,25 @@ class ContractTests(unittest.TestCase):
         with self.assertRaises(SchemaError):
             result_from_dict({"status": "PROPOSED", "job_id": "job", "candidates": []})
 
+    def test_a_model_licence_is_carried_through_or_left_unrecorded(self) -> None:
+        result = result_from_dict(
+            {
+                "status": "PROPOSED",
+                "job_id": "job",
+                "candidates": [
+                    {"id": "c1", "kind": "roof", "score": 0.9, "box": [0, 0, 10, 10], "label": "roof",
+                     "parent_id": None, "area_px": None, "outline": None, "uncertain": False}
+                ],
+                "provenance": [
+                    {"kind": "detector", "name": "GroundingDINO", "version": "swint-ogc", "license": "Apache-2.0"},
+                    {"kind": "segmenter", "name": "SAM 2.1", "version": "2.1-hiera-large"},
+                ],
+            }
+        )
+        self.assertEqual(result.provenance[0].license, "Apache-2.0")
+        self.assertIsNone(result.provenance[1].license)
+        self.assertIsNone(result.to_dict()["provenance"][1]["license"])
+
     def test_candidate_from_detection_keeps_provenance_fields(self) -> None:
         candidate = candidate_from_detection(Detection(label="detached garage", score=0.43219, box=(1, 2, 3, 4)), 0)
         self.assertEqual(candidate.id, "c1")

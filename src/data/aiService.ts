@@ -7,10 +7,20 @@
  * untrusted input like any other.
  */
 
+/** What the service says it ran. A licence the supplier has not stated stays null. */
+export type ModelProvenance = {
+  kind: string;
+  name: string;
+  version: string;
+  quantisation?: string | null;
+  runtime?: string | null;
+  license?: string | null;
+};
+
 export type ProviderHealth = {
   available: boolean;
   reason: string;
-  provenance: { kind: string; name: string; version: string; quantisation?: string | null; runtime?: string | null };
+  provenance: ModelProvenance;
 };
 
 export type AiHealth = {
@@ -59,7 +69,7 @@ export type AnalysisResult = {
   candidates: Candidate[];
   features: FeatureProposal[];
   planes: Record<string, unknown>[];
-  provenance: { kind: string; name: string; version: string; quantisation?: string | null; runtime?: string | null }[];
+  provenance: ModelProvenance[];
   warnings: string[];
   image: {
     widthPx: number;
@@ -69,6 +79,17 @@ export type AnalysisResult = {
     crsEpsg: number | null;
   } | null;
 };
+
+/** One line naming each model, its version and the licence it was recorded under. */
+export function describeModels(models: ModelProvenance[]): string {
+  if (models.length === 0) return 'no model recorded';
+  return models
+    .map((model) => {
+      const licence = model.license?.trim();
+      return `${model.name} ${model.version} (licence ${licence ? licence : 'not recorded'})`;
+    })
+    .join(', ');
+}
 
 /** The service is not running, or is running without the models it needs. */
 export class AiServiceUnavailable extends Error {

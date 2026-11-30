@@ -66,6 +66,9 @@ class ModelProvenance:
     version: str
     quantisation: str | None = None
     runtime: str | None = None
+    # The licence the weights are distributed under, as stated by whoever supplied them.
+    # Recorded rather than assumed: an empty value means nobody has confirmed it yet.
+    license: str | None = None
 
     def validate(self) -> None:
         for label, value in (("kind", self.kind), ("name", self.name), ("version", self.version)):
