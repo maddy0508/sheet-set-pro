@@ -21,6 +21,7 @@ import {
 } from '@/domain/geo';
 import type { MapCapture } from '@/domain/mapCapture';
 import { formatAreaM2, formatMm } from '@/domain/units';
+import { configuredMapTilerKey, searchAddress } from '@/data/mapTiler';
 import { Badge, Card, Field, Notice, TextInput } from '@/ui';
 import { AerialMap } from './AerialMap';
 import { AerialWorkspace } from './AerialWorkspace';
@@ -56,6 +57,8 @@ export function AerialTab({ job }: { job: Job }) {
   const [imageUrl, setImageUrl] = useState('');
   const [source, setSource] = useState<'map' | 'image'>('map');
   const [capture, setCapture] = useState<MapCapture | null>(null);
+  const [siteCentre, setSiteCentre] = useState<{ lat: number; lng: number } | null>(null);
+  const [findingSite, setFindingSite] = useState(false);
   const objectUrl = useRef<string | null>(null);
 
   useEffect(() => {
@@ -81,6 +84,32 @@ export function AerialTab({ job }: { job: Job }) {
   useEffect(() => {
     void checkService();
   }, [serviceUrl]);
+
+  /**
+   * The job already knows its address, so the map opens on the property instead of the middle of
+   * the state. The lookup is settled before the map mounts: MapLibre rebuilds itself when its
+   * starting centre changes, which would throw away the operator's framing.
+   */
+  useEffect(() => {
+    const key = configuredMapTilerKey();
+    const address = job.siteAddress.trim();
+    if (!key || address.length < 3) return;
+    let cancelled = false;
+    setFindingSite(true);
+    void searchAddress(address, { key, country: 'au' })
+      .then((found) => {
+        if (!cancelled && found[0]) setSiteCentre({ lat: found[0].lat, lng: found[0].lng });
+      })
+      .catch(() => {
+        // The operator can still search by hand; a failed lookup only costs a starting position.
+      })
+      .finally(() => {
+        if (!cancelled) setFindingSite(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [job.siteAddress]);
 
   function onPickFile(file: File | null) {
     setResult(null);
@@ -260,7 +289,13 @@ export function AerialTab({ job }: { job: Job }) {
         </div>
 
         {source === 'map' ? (
-          <AerialMap onCapture={setCapture} />
+          findingSite ? (
+            <div className="small faint" data-testid="aerial-finding-site">
+              Finding {job.siteAddress} on the imagery…
+            </div>
+          ) : (
+            <AerialMap onCapture={setCapture} initialCentre={siteCentre} />
+          )
         ) : (
         <div style={{ display: 'grid', gap: 16, gridTemplateColumns: 'minmax(0, 1.4fr) minmax(0, 1fr)' }}>
           <div>
