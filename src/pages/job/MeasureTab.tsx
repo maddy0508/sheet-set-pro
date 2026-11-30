@@ -2,6 +2,8 @@ import { useMemo, useState } from 'react';
 import { useStore } from '@/data/store';
 import type { EvidenceKind } from '@/domain/types';
 import { formatMm } from '@/domain/units';
+import { todayIso } from '@/domain/jobDetails';
+import { SCAN_LABELS, describeScanRecord, intakeScan, scanPlatformNotes, type ScanKind } from '@/domain/scanEvidence';
 import { Badge, Card, EmptyState, Field, Modal, Notice, SelectInput, TextArea, TextInput, UnitInput } from '@/ui';
 import { IconAlert, IconCheck, IconPlus } from '@/ui/icons';
 import type { JobTabProps } from './types';
@@ -31,6 +33,14 @@ export function MeasureTab({ job, evidence, measurements, computation }: JobTabP
   const [showMeasurement, setShowMeasurement] = useState(false);
   const [error, setError] = useState('');
 
+  const [scan, setScan] = useState({
+    scanner: '',
+    capturedOn: '',
+    declaredAccuracyMm: '',
+    controlReference: '',
+    checkedAgainstControl: false,
+  });
+
   const [evidenceDraft, setEvidenceDraft] = useState<{
     sourceKind: EvidenceKind;
     note: string;
@@ -57,7 +67,33 @@ export function MeasureTab({ job, evidence, measurements, computation }: JobTabP
   const orderGradeAllowed =
     Boolean(selectedEvidence?.isVerified) && Boolean(evidenceOrderCapable) && Number(measurementDraft.toleranceMm) > 0;
 
+  const scanKind: ScanKind | null =
+    evidenceDraft.sourceKind === 'lidar' || evidenceDraft.sourceKind === 'ar_depth' ? evidenceDraft.sourceKind : null;
+
   const saveEvidence = () => {
+    if (scanKind) {
+      const result = intakeScan(
+        {
+          kind: scanKind,
+          scanner: scan.scanner,
+          capturedOn: scan.capturedOn,
+          declaredAccuracyMm: scan.declaredAccuracyMm.trim() === '' ? null : Number(scan.declaredAccuracyMm),
+          controlReference: scan.controlReference,
+          checkedAgainstControl: scan.checkedAgainstControl,
+        },
+        todayIso(),
+      );
+      if (!result.ok || !result.evidence) {
+        setError(result.issues.join(' '));
+        return;
+      }
+      actions.addEvidence(job.id, { sourceKind: scanKind, ...result.evidence });
+      setShowEvidence(false);
+      setError('');
+      setScan({ scanner: '', capturedOn: '', declaredAccuracyMm: '', controlReference: '', checkedAgainstControl: false });
+      setEvidenceDraft({ sourceKind: 'manual', note: '', accuracyClaimMm: '', accuracyBasis: 'operator_estimate', isVerified: false });
+      return;
+    }
     if (!evidenceDraft.note.trim()) {
       setError('Describe where this measurement came from.');
       return;
@@ -218,7 +254,15 @@ export function MeasureTab({ job, evidence, measurements, computation }: JobTabP
                       </td>
                       <td className="small faint">{record.accuracyBasis.replace(/_/g, ' ')}</td>
                       <td>
-                        {record.isVerified ? <Badge tone="ok">Verified</Badge> : <Badge tone="warn">Unverified</Badge>}
+                        {record.sourceKind === 'lidar' || record.sourceKind === 'ar_depth' ? (
+                          <span className="small faint" data-testid="scan-status">
+                            {describeScanRecord(record)}
+                          </span>
+                        ) : record.isVerified ? (
+                          <Badge tone="ok">Verified</Badge>
+                        ) : (
+                          <Badge tone="warn">Unverified</Badge>
+                        )}
                       </td>
                     </tr>
                   ))}
@@ -309,42 +353,107 @@ export function MeasureTab({ job, evidence, measurements, computation }: JobTabP
               ))}
             </SelectInput>
           </Field>
-          <Field label="Description" error={error || undefined}>
-            <TextArea
-              value={evidenceDraft.note}
-              onChange={(e) => setEvidenceDraft({ ...evidenceDraft, note: e.target.value })}
-              placeholder="e.g. Tape measure, existing roof, measured 14 Nov by owner"
-            />
-          </Field>
-          <div className="form-row">
-            <Field label="Claimed accuracy" hint="A claim, not a verified figure.">
-              <UnitInput
-                unit="±mm"
-                value={evidenceDraft.accuracyClaimMm}
-                onChange={(e) => setEvidenceDraft({ ...evidenceDraft, accuracyClaimMm: e.target.value })}
-              />
-            </Field>
-            <Field label="Basis for the claim">
-              <SelectInput
-                value={evidenceDraft.accuracyBasis}
-                onChange={(e) => setEvidenceDraft({ ...evidenceDraft, accuracyBasis: e.target.value as typeof evidenceDraft.accuracyBasis })}
-              >
-                <option value="unknown">Unknown</option>
-                <option value="operator_estimate">Operator estimate</option>
-                <option value="manufacturer_spec">Manufacturer specification</option>
-                <option value="verified_by_test">Verified by test</option>
-              </SelectInput>
-            </Field>
-          </div>
-          <label style={{ display: 'flex', gap: 9, alignItems: 'flex-start', cursor: 'pointer' }}>
-            <input
-              type="checkbox"
-              checked={evidenceDraft.isVerified}
-              onChange={(e) => setEvidenceDraft({ ...evidenceDraft, isVerified: e.target.checked })}
-              style={{ width: 15, height: 15, marginTop: 2 }}
-            />
-            <span className="small">This evidence has been checked against the site or source document.</span>
-          </label>
+          {scanKind ? (
+            <div data-testid="scan-intake">
+              <div className="grid" style={{ gap: 14 }}>
+                <div className="notice notice-warn">
+                  <IconAlert />
+                  <div className="small">
+                    {scanPlatformNotes(scanKind).map((line) => (
+                      <div key={line}>· {line}</div>
+                    ))}
+                  </div>
+                </div>
+                <div className="form-row">
+                  <Field label="Scanner or app" error={error || undefined}>
+                    <TextInput
+                      value={scan.scanner}
+                      onChange={(e) => setScan({ ...scan, scanner: e.target.value })}
+                      placeholder="e.g. Polycam on iPhone 15 Pro"
+                    />
+                  </Field>
+                  <Field label="Scan date">
+                    <TextInput
+                      type="date"
+                      value={scan.capturedOn}
+                      onChange={(e) => setScan({ ...scan, capturedOn: e.target.value })}
+                    />
+                  </Field>
+                </div>
+                <Field label="Declared accuracy" hint="What the app or the operator claims. Leave blank if nobody stated one.">
+                  <UnitInput
+                    unit="±mm"
+                    value={scan.declaredAccuracyMm}
+                    onChange={(e) => setScan({ ...scan, declaredAccuracyMm: e.target.value })}
+                  />
+                </Field>
+                <label style={{ display: 'flex', gap: 9, alignItems: 'flex-start', cursor: 'pointer' }}>
+                  <input
+                    type="checkbox"
+                    checked={scan.checkedAgainstControl}
+                    onChange={(e) => setScan({ ...scan, checkedAgainstControl: e.target.checked })}
+                    style={{ width: 15, height: 15, marginTop: 2 }}
+                  />
+                  <span className="small">
+                    I checked this {SCAN_LABELS[scanKind]} against a dimension I measured by hand.
+                  </span>
+                </label>
+                {scan.checkedAgainstControl && (
+                  <Field label="Dimension it was checked against">
+                    <TextInput
+                      value={scan.controlReference}
+                      onChange={(e) => setScan({ ...scan, controlReference: e.target.value })}
+                      placeholder="e.g. tape across the front eave, 12 480 mm"
+                    />
+                  </Field>
+                )}
+                {!scan.checkedAgainstControl && (
+                  <div className="small faint">
+                    Unchecked, this records what the scan shows but cannot carry an order-grade measurement.
+                  </div>
+                )}
+              </div>
+            </div>
+          ) : (
+            <>
+              <Field label="Description" error={error || undefined}>
+                <TextArea
+                  value={evidenceDraft.note}
+                  onChange={(e) => setEvidenceDraft({ ...evidenceDraft, note: e.target.value })}
+                  placeholder="e.g. Tape measure, existing roof, measured 14 Nov by owner"
+                />
+              </Field>
+              <div className="form-row">
+                <Field label="Claimed accuracy" hint="A claim, not a verified figure.">
+                  <UnitInput
+                    unit="±mm"
+                    value={evidenceDraft.accuracyClaimMm}
+                    onChange={(e) => setEvidenceDraft({ ...evidenceDraft, accuracyClaimMm: e.target.value })}
+                  />
+                </Field>
+                <Field label="Basis for the claim">
+                  <SelectInput
+                    value={evidenceDraft.accuracyBasis}
+                    onChange={(e) => setEvidenceDraft({ ...evidenceDraft, accuracyBasis: e.target.value as typeof evidenceDraft.accuracyBasis })}
+                  >
+                    <option value="unknown">Unknown</option>
+                    <option value="operator_estimate">Operator estimate</option>
+                    <option value="manufacturer_spec">Manufacturer specification</option>
+                    <option value="verified_by_test">Verified by test</option>
+                  </SelectInput>
+                </Field>
+              </div>
+              <label style={{ display: 'flex', gap: 9, alignItems: 'flex-start', cursor: 'pointer' }}>
+                <input
+                  type="checkbox"
+                  checked={evidenceDraft.isVerified}
+                  onChange={(e) => setEvidenceDraft({ ...evidenceDraft, isVerified: e.target.checked })}
+                  style={{ width: 15, height: 15, marginTop: 2 }}
+                />
+                <span className="small">This evidence has been checked against the site or source document.</span>
+              </label>
+            </>
+          )}
         </div>
       </Modal>
 
