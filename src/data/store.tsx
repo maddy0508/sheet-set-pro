@@ -41,6 +41,7 @@ import {
   acceptRevision,
   buildRevision,
   nextRevisionNumber,
+  stampGeometryRevision,
   type AiProposal,
   type GeometryProvenance,
   type GeometryRevision,
@@ -1184,7 +1185,10 @@ export function AppStoreProvider({ children }: { children: ReactNode }) {
       recordSnapshot: (snapshot) =>
         commit((prev) => ({
           ...prev,
-          snapshots: [{ ...snapshot, id: uid(), createdAt: nowIso() }, ...prev.snapshots].slice(0, 200),
+          snapshots: [
+            { ...stampGeometryRevision(snapshot, prev.geometryRevisions), id: uid(), createdAt: nowIso() },
+            ...prev.snapshots,
+          ].slice(0, 200),
         })),
 
       stageAerialOutline: (staged) => {

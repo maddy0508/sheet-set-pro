@@ -188,6 +188,20 @@ export function buildRevision(input: BuildRevisionInput): GeometryRevision {
   };
 }
 
+/**
+ * A calculation records the geometry it was made from, so a printed layout can be traced back to
+ * the roof it described. An existing stamp is never replaced: a snapshot belongs to the revision
+ * that produced it, not to whichever revision happens to be accepted later.
+ */
+export function stampGeometryRevision<T extends { jobId: string; geometryRevisionId?: string | null }>(
+  snapshot: T,
+  revisions: GeometryRevision[],
+): T {
+  if (snapshot.geometryRevisionId) return snapshot;
+  const accepted = acceptedRevision(revisions, snapshot.jobId);
+  return accepted ? { ...snapshot, geometryRevisionId: accepted.id } : snapshot;
+}
+
 export function nextRevisionNumber(revisions: GeometryRevision[], jobId?: string): number {
   const scoped = jobId ? revisions.filter((revision) => revision.jobId === jobId) : revisions;
   return scoped.reduce((highest, revision) => Math.max(highest, revision.revision), 0) + 1;
