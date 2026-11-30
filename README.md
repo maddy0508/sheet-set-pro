@@ -23,7 +23,8 @@ npm run typecheck
 |---|---|
 | Dashboard | Active jobs, quoted pipeline, unpaid invoices, attention list, activity |
 | Customers | Create, edit, remove, search |
-| Jobs | Create, filter, job workspace with eight working tabs |
+| Jobs | Create, filter, job workspace with eleven working tabs |
+| Roof outline | Trace the outline, divide it into planes (skillion, gable, hip), correct corners and edges, save and accept revisions |
 | Roof capture | Drag to draw planes on a plan view, or enter dimensions; pitch per plane |
 | Measurement | Evidence records, measurements, supersede-not-overwrite, grade gates |
 | Validation | Blocking and warning checks incl. overlap, pitch range, minimum pitch |
@@ -177,6 +178,26 @@ Payroll, rostering, crew management, customer portal, multi-tenant SaaS, general
 reconciliation, BAS lodgement, structural engineering, and machine/manufacturing integration.
 LiDAR and AR capture are deferred until hardware access exists; aerial imagery and AI recognition run
 locally (see below) and stay estimate grade until licensing and hardware allow more.
+
+## Roof outline and geometry revisions
+
+A roof is measured as one outline divided into planes, not as loose rectangles. The **Roof
+outline** tab does that:
+
+- Corners are dragged with the pointer (touch or mouse), a click on an edge inserts a corner,
+  and a trace places corners on a snapping grid. Undo and redo cover the session.
+- An outline divides as a skillion, a gable or a hip. Every plane carries its own pitch and
+  fall, and can be split across the fall (a ridge) or along it (a panel), joined, or removed.
+- Ridge, hip, valley, eave, barge, apron and box gutter edges are derived from the geometry.
+  An edge the drawing cannot settle is marked *proposed* until the operator corrects it.
+- Each save is a revision: outline, planes, edges, measurements, provenance, the AI proposal it
+  started from, and a fingerprint over all of it. Accepting a revision replaces the job's
+  planes, so the layout, the 3D model and the quantities follow it; the previous revision is
+  marked superseded, never deleted, and documents already issued keep their own copy.
+- Revisions are stored in `roof_geometry_revisions` and written in the same single transaction
+  as the rest of the workspace. The database refuses to rewrite the geometry of an accepted
+  revision, and revision numbers are unique per job so two devices cannot silently overwrite
+  each other.
 
 ## Aerial capture and AI analysis
 
