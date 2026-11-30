@@ -38,6 +38,9 @@ import { captureInvoiceSnapshot, captureQuoteSnapshot } from '@/lib/document';
 import type { EvidenceKind, FlashingKind, MeasurementGrade, SourceType } from '@/domain/types';
 import type { Flashing } from './types';
 import { normaliseTimestamp } from '@/lib/time';
+import type { WorkspaceBackup } from '@/lib/backup';
+import { createRestoreRunner } from '@/lib/restore';
+import { createOptimisticCommit, createWriteQueue } from './writeQueue';
 
 const STORAGE_KEY = 'sheet-set-pro.state.v1';
 
@@ -127,6 +130,8 @@ export type Actions = {
   ) => { ok: boolean; message?: string };
   allocatePayment: (paymentId: string, invoiceId: string, amountCents: number) => { ok: boolean; message?: string };
   recordSnapshot: (snapshot: Omit<CalcSnapshot, 'id' | 'createdAt'>) => void;
+  /** Replaces the workspace with a verified backup. Refused or failed restores change nothing. */
+  restoreWorkspace: (backup: WorkspaceBackup) => Promise<{ ok: boolean; message?: string }>;
   resetWorkspace: () => void;
   loadSampleJob: () => void;
 };
@@ -208,8 +213,12 @@ export function AppStoreProvider({ children }: { children: ReactNode }) {
   }));
 
   const [reloadToken, setReloadToken] = useState(0);
+  const loadingRef = useRef(sync.status === 'loading');
+  loadingRef.current = sync.status === 'loading';
   const writeSequence = useRef(0);
-  const writeQueue = useRef<Promise<void>>(Promise.resolve());
+  const queue = useRef(
+    createWriteQueue((before, after) => persistStateChange(before, after)),
+  );
 
   useEffect(() => {
     if (isSupabaseConfigured) return;
@@ -254,45 +263,47 @@ export function AppStoreProvider({ children }: { children: ReactNode }) {
   }, [reloadToken]);
 
   /**
-   * Applies a change immediately, then writes it. A rejected write restores the
-   * previous state and says so: the operator never sees a save that did not happen.
+   * Applies a change immediately, then writes it. The returned promise settles when this
+   * write has been confirmed or refused, so an action that must not claim success early —
+   * a restore — can await it; actions that ignore it behave exactly as before.
    */
-  const commit = useCallback((updater: (previous: AppState) => AppState) => {
-    const before = stateRef.current;
-    const after = updater(before);
-    if (after === before) return;
-
-    stateRef.current = after;
-    applyState(after);
-
-    if (!isSupabaseConfigured) return;
-
-    const ticket = ++writeSequence.current;
-    setSync((current) => ({ ...current, status: 'saving', error: null }));
-
-    writeQueue.current = writeQueue.current
-      .then(() => persistStateChange(before, after))
-      .then(() => {
-        if (ticket !== writeSequence.current) return;
-        setSync((current) => ({ ...current, status: 'ready', lastSavedAt: new Date().toISOString() }));
-      })
-      .catch((error: unknown) => {
-        if (ticket === writeSequence.current) {
-          stateRef.current = before;
-          applyState(before);
-        }
-        const message = error instanceof Error ? error.message : String(error);
-        setSync((current) => ({ ...current, status: 'error', error: message }));
-        // The save is one transaction, so nothing was written; re-read anyway so the
-        // screen shows what the database holds rather than what we hoped it held.
+  const commit = useCallback(
+    createOptimisticCommit({
+      read: () => stateRef.current,
+      present: (next) => {
+        stateRef.current = next;
+        applyState(next);
+      },
+      remote: () => isSupabaseConfigured,
+      queue: queue.current,
+      nextTicket: () => ++writeSequence.current,
+      isLatest: (ticket) => ticket === writeSequence.current,
+      onSaving: () => setSync((current) => ({ ...current, status: 'saving', error: null })),
+      onSaved: () =>
+        setSync((current) => ({ ...current, status: 'ready', lastSavedAt: new Date().toISOString() })),
+      onFailed: (message) => setSync((current) => ({ ...current, status: 'error', error: message })),
+      // The save is one transaction, so nothing was written; re-read anyway so the screen
+      // shows what the database holds rather than what we hoped it held.
+      reload: () => {
         loadWorkspace()
           .then((loaded) => {
             stateRef.current = loaded;
             applyState(loaded);
           })
           .catch(() => undefined);
-      });
-  }, []);
+      },
+    }),
+    [],
+  );
+
+  const restoreRunner = useRef(
+    createRestoreRunner({
+      current: () => stateRef.current,
+      mode: () => (isSupabaseConfigured ? 'remote' : 'local'),
+      ready: () => !loadingRef.current,
+      apply: (state) => commit(() => state),
+    }),
+  );
 
   const retry = useCallback(() => setReloadToken((token) => token + 1), []);
   const dismissError = useCallback(() => setSync((current) => ({ ...current, status: 'ready', error: null })), []);
@@ -886,6 +897,11 @@ export function AppStoreProvider({ children }: { children: ReactNode }) {
           ...prev,
           snapshots: [{ ...snapshot, id: uid(), createdAt: nowIso() }, ...prev.snapshots].slice(0, 200),
         })),
+
+      restoreWorkspace: (backup) =>
+        // Success is reported only once the write has been confirmed; the same write path
+        // as any other change, so a refused or failed restore is rolled back.
+        restoreRunner.current(backup),
 
       resetWorkspace: () => {
         if (isSupabaseConfigured) {

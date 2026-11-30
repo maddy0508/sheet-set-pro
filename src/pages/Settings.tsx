@@ -1,8 +1,10 @@
 import { useState } from 'react';
+import type { AppState } from '@/data/types';
 import { useStore } from '@/data/store';
 import { formatCents } from '@/domain/units';
 import { Badge, Card, Field, Notice, PageHead, SelectInput, TextInput, UnitInput } from '@/ui';
-import { IconAlert } from '@/ui/icons';
+import { IconAlert, IconCheck, IconDoc } from '@/ui/icons';
+import { backupJson, createBackup, readBackup, restoreBlocker, summariseBackup, type WorkspaceBackup } from '@/lib/backup';
 
 export function SettingsPage() {
   const { state, actions, sync } = useStore();
@@ -213,6 +215,15 @@ export function SettingsPage() {
             </div>
           </Card>
 
+          <Card title="Backup and restore" subtitle="A complete copy of this workspace, in one file">
+            <BackupPanel
+              state={state}
+              mode={sync.mode}
+              loading={sync.status === 'loading'}
+              onRestore={actions.restoreWorkspace}
+            />
+          </Card>
+
           <Card title="Reset workspace" subtitle="Irreversible">
             <div className="small muted" style={{ marginBottom: 12, lineHeight: 1.6 }}>
               Clears every record in this browser and restores the starting state. Use it before handing the device to
@@ -233,5 +244,155 @@ export function SettingsPage() {
         </div>
       </div>
     </>
+  );
+}
+
+function BackupPanel({
+  state,
+  mode,
+  loading,
+  onRestore,
+}: {
+  state: AppState;
+  mode: 'local' | 'remote';
+  loading: boolean;
+  onRestore: (backup: WorkspaceBackup) => Promise<{ ok: boolean; message?: string }>;
+}) {
+  const [pending, setPending] = useState<WorkspaceBackup | null>(null);
+  const [warnings, setWarnings] = useState<string[]>([]);
+  const [problems, setProblems] = useState<string[]>([]);
+  const [outcome, setOutcome] = useState('');
+  const [restoring, setRestoring] = useState(false);
+
+  const download = () => {
+    const backup = createBackup(state);
+    const blob = new Blob([backupJson(backup)], { type: 'application/json' });
+    const url = URL.createObjectURL(blob);
+    const anchor = document.createElement('a');
+    anchor.href = url;
+    anchor.download = `sheet-set-pro-backup-${backup.exportedAt.slice(0, 10)}.json`;
+    document.body.appendChild(anchor);
+    anchor.click();
+    anchor.remove();
+    URL.revokeObjectURL(url);
+    setOutcome(`Backup written: ${summariseBackup(backup) || 'an empty workspace'}.`);
+  };
+
+  const choose = async (file: File | null) => {
+    setPending(null);
+    setProblems([]);
+    setWarnings([]);
+    setOutcome('');
+    if (!file) return;
+    let text: string;
+    try {
+      text = await file.text();
+    } catch {
+      setProblems(['The file could not be read. It may have been moved or deleted since it was chosen.']);
+      return;
+    }
+    const result = readBackup(text);
+    if (!result.ok) {
+      setProblems(result.problems);
+      return;
+    }
+    setPending(result.backup);
+    setWarnings(result.warnings);
+  };
+
+  const restore = async () => {
+    if (!pending || restoring) return;
+    setRestoring(true);
+    setProblems([]);
+    setOutcome('');
+    try {
+      const result = await onRestore(pending);
+      if (!result.ok) {
+        setProblems([result.message ?? 'The restore was refused.']);
+        return;
+      }
+      setPending(null);
+      setWarnings([]);
+      setOutcome('Workspace restored from the backup.');
+    } finally {
+      setRestoring(false);
+    }
+  };
+
+  const blocker = restoreBlocker(state, mode);
+
+  return (
+    <div className="grid" style={{ gap: 12 }}>
+      <div className="small muted" style={{ lineHeight: 1.6 }}>
+        The backup holds every record exactly as stored: customers, jobs, roof geometry, measurements and their
+        evidence, calculations, quotes, invoices, payments and the activity log. A file is checked before it is
+        restored, and a restore that fails leaves this workspace untouched.
+      </div>
+      <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
+        <button type="button" className="btn btn-secondary btn-sm" onClick={download}>
+          <IconDoc size={14} />
+          Download backup
+        </button>
+        <label className="btn btn-secondary btn-sm" style={{ cursor: 'pointer' }}>
+          Choose backup file
+          <input
+            type="file"
+            accept="application/json,.json"
+            style={{ display: 'none' }}
+            onChange={(event) => void choose(event.target.files?.[0] ?? null)}
+          />
+        </label>
+      </div>
+
+      {problems.length > 0 && (
+        <Notice tone="danger" icon={<IconAlert />}>
+          <strong>This file cannot be restored.</strong>
+          <ul style={{ margin: '6px 0 0 16px' }}>
+            {problems.slice(0, 8).map((problem) => (
+              <li key={problem}>{problem}</li>
+            ))}
+          </ul>
+        </Notice>
+      )}
+
+      {pending && (
+        <Notice tone="warn" icon={<IconAlert />}>
+          <strong>{summariseBackup(pending) || 'An empty workspace'}.</strong> Written{' '}
+          {pending.exportedAt.slice(0, 10)}.
+          {warnings.map((warning) => (
+            <div key={warning} className="small" style={{ marginTop: 6 }}>
+              {warning}
+            </div>
+          ))}
+          {blocker ? (
+            <div className="small" style={{ marginTop: 8 }}>
+              {blocker}
+            </div>
+          ) : (
+            <div style={{ marginTop: 8 }}>
+              <button
+                type="button"
+                className="btn btn-primary btn-sm"
+                onClick={() => void restore()}
+                disabled={restoring || loading}
+              >
+                {restoring ? 'Restoring…' : loading ? 'Waiting for the workspace to load…' : 'Replace this workspace with the backup'}
+              </button>
+              {restoring && (
+                <span className="small muted" style={{ marginLeft: 8 }}>
+                  Writing the workspace. This stays open until the save is confirmed.
+                </span>
+              )}
+            </div>
+          )}
+        </Notice>
+      )}
+
+      {outcome && (
+        <Notice tone="ok" icon={<IconCheck />}>
+          {outcome}
+        </Notice>
+      )}
+    </div>
   );
 }

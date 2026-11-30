@@ -34,6 +34,7 @@ npm run typecheck
 | Documents | Quote and invoice PDFs with the business block, GST treatment, provenance notes and a content fingerprint |
 | Billing | Invoice draft/issue/void, payments with idempotency, allocation, balances |
 | Activity | Append-only event trail per job |
+| Backup and restore | Whole-workspace file with a checksum, verified before it is restored; a refused or failed restore changes nothing |
 
 ## Design decisions worth knowing
 
@@ -100,6 +101,41 @@ src/styles/   design tokens and component styles
 
 The interface uses the supplied Sheet Set Pro identity: charcoal and steel body, slate blue panels,
 cyan accent. No other palette is substituted.
+
+## Backup and restore
+
+Settings offers one file that holds the whole workspace: customers, jobs, roof planes,
+flashings, evidence, measurements, calculations, estimates, quotes, invoices, payments,
+allocations, catalogue profiles and the activity log. Records keep their ids, so the
+references between them survive the round trip.
+
+The file carries a format name, a version, a count for every collection and an FNV-1a
+checksum over the payload. A file is read in full before anything is restored, and it is
+refused — with the reason — if the format is not this application's, the version is newer
+than the build, a collection is missing, an id is duplicated, a record points at something
+that is not in the file or on another job, a count is missing or does not match, or the
+checksum does not match. A backup written by an older build that carries records this build
+no longer stores is refused rather than trimmed.
+
+The checksum is an accidental-corruption check: it catches a file truncated in transit, mangled
+by a sync client or edited by mistake. It is not a signature and proves nothing about where
+the file came from. Anyone who deliberately edits a backup can recompute the checksum and it
+will match again. It is also unrelated to the geometry fingerprint and the operator approval
+record, which identify a roof and say what was approved rather than whether a file survived
+the trip.
+
+Restoring replaces the workspace through the same single write path as any other change, so
+it is one transaction: if the write fails, the workspace is put back exactly as it was, and the
+panel reports the failure rather than success.
+
+In a shared workspace a restore is allowed only where there is nothing to lose. The database
+keeps issued documents, payments, measurement evidence and the activity log permanently, so a
+restore that replaced any of them would be refused halfway through. Catalogue profiles are
+configuration and are replaced. A restore is refused while the workspace is still loading,
+because until it has loaded there is no way to know what it holds.
+
+The activity log holds the newest 500 events, as it does everywhere in the application, so a
+restore of a full log keeps the newest 500 — including the record of the restore itself.
 
 ## Not in scope
 
