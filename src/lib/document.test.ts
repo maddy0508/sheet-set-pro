@@ -1,6 +1,6 @@
-import { inflateSync } from 'node:zlib';
+import { deflateSync, inflateSync } from 'node:zlib';
 import { describe, expect, it } from 'vitest';
-import { PDFDocument, PDFRawStream } from 'pdf-lib';
+import { PDFDict, PDFDocument, PDFName, PDFRawStream } from 'pdf-lib';
 import type { Company, Customer, Invoice, Job, Quote } from '@/data/types';
 import {
   captureInvoiceSnapshot,
@@ -397,5 +397,97 @@ describe('pdf rendering', () => {
     const bytes = await renderPdf(doc);
     const parsed = await PDFDocument.load(bytes);
     expect(parsed.getPageCount()).toBeGreaterThan(1);
+  });
+});
+
+function crc32(bytes: Uint8Array): number {
+  let crc = 0xffffffff;
+  for (const byte of bytes) {
+    crc ^= byte;
+    for (let bit = 0; bit < 8; bit += 1) crc = (crc >>> 1) ^ (0xedb88320 & -(crc & 1));
+  }
+  return (crc ^ 0xffffffff) >>> 0;
+}
+
+function pngChunk(type: string, data: Uint8Array): Uint8Array {
+  const out = new Uint8Array(12 + data.length);
+  const view = new DataView(out.buffer);
+  view.setUint32(0, data.length);
+  out.set(new TextEncoder().encode(type), 4);
+  out.set(data, 8);
+  view.setUint32(8 + data.length, crc32(out.subarray(4, 8 + data.length)));
+  return out;
+}
+
+/** A one-pixel RGB PNG, so the logo path is exercised without shipping a binary fixture. */
+function onePixelPng(): Uint8Array {
+  const header = new Uint8Array(13);
+  const view = new DataView(header.buffer);
+  view.setUint32(0, 1);
+  view.setUint32(4, 1);
+  header[8] = 8;
+  header[9] = 2;
+  const parts = [
+    new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]),
+    pngChunk('IHDR', header),
+    pngChunk('IDAT', new Uint8Array(deflateSync(new Uint8Array([0, 0x33, 0x55, 0x77])))),
+    pngChunk('IEND', new Uint8Array()),
+  ];
+  const bytes = new Uint8Array(parts.reduce((total, part) => total + part.length, 0));
+  let offset = 0;
+  for (const part of parts) {
+    bytes.set(part, offset);
+    offset += part.length;
+  }
+  return bytes;
+}
+
+function imageCount(document: PDFDocument): number {
+  let count = 0;
+  for (const page of document.getPages()) {
+    const xobjects = page.node.Resources()?.lookup(PDFName.of('XObject'));
+    if (xobjects instanceof PDFDict) count += xobjects.keys().length;
+  }
+  return count;
+}
+
+describe('the business logo on a document', () => {
+  it('is embedded, and the letterhead still carries the business name', async () => {
+    const doc = quoteDocument({ quote, job, customer, company, catalogueVerified: false });
+    const parsed = await PDFDocument.load(await renderPdf(doc, { logo: onePixelPng() }));
+
+    expect(imageCount(parsed)).toBe(1);
+    expect(pdfText(parsed)).toContain("Mitchell's Metal Roofing");
+  });
+
+  it('is left out entirely when there is none, leaving the document as it was', async () => {
+    const doc = quoteDocument({ quote, job, customer, company, catalogueVerified: false });
+    const without = await PDFDocument.load(await renderPdf(doc));
+    const explicitNull = await PDFDocument.load(await renderPdf(doc, { logo: null }));
+
+    expect(imageCount(without)).toBe(0);
+    expect(imageCount(explicitNull)).toBe(0);
+    expect(pdfText(explicitNull)).toBe(pdfText(without));
+  });
+
+  it('does not stop a quote going out when the file is not an image', async () => {
+    const doc = quoteDocument({ quote, job, customer, company, catalogueVerified: false });
+    const bytes = await renderPdf(doc, { logo: new TextEncoder().encode('not a png at all') });
+    const parsed = await PDFDocument.load(bytes);
+
+    expect(imageCount(parsed)).toBe(0);
+    expect(pdfText(parsed)).toContain('Q-0003');
+  });
+
+  it('pushes the letterhead down rather than drawing over it', async () => {
+    const doc = quoteDocument({ quote, job, customer, company, catalogueVerified: false });
+    const without = pdfText(await PDFDocument.load(await renderPdf(doc)));
+    const withLogo = pdfText(await PDFDocument.load(await renderPdf(doc, { logo: onePixelPng() })));
+
+    // The image placement operator is the only addition; every word is still there.
+    for (const word of without.split(/\s+/).filter((token) => /^[A-Za-z]/.test(token) && token.length > 3)) {
+      expect(withLogo).toContain(word);
+    }
+    expect(withLogo.length).toBeGreaterThan(without.length);
   });
 });

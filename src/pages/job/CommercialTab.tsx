@@ -5,6 +5,7 @@ import { applyMargin, computeTotals, repriceLineStructure } from '@/domain/prici
 import { formatAreaM2, formatCents, MM_PER_M } from '@/domain/units';
 import type { DocLine, Quote } from '@/data/types';
 import { Badge, Card, Field, Modal, Notice, Stat, UnitInput } from '@/ui';
+import { BrandLogo } from '@/ui/BrandLogo';
 import { IconAlert, IconCheck, IconDoc } from '@/ui/icons';
 import { quoteDocument } from '@/lib/document';
 import { downloadPdf } from '@/lib/pdf';
@@ -422,6 +423,7 @@ export function CommercialTab({ job, planes, computation, profile }: JobTabProps
           <div className="doc-preview">
             <div className="doc-head">
               <div>
+                <BrandLogo />
                 <h2>{previewDoc.business.name}</h2>
                 <div className="small" style={{ marginTop: 4, color: '#4d5c69' }}>
                   {previewDoc.business.detail.map((line) => (

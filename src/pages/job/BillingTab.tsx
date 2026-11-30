@@ -3,6 +3,7 @@ import { useStore } from '@/data/store';
 import { isOrderGrade } from '@/domain/catalogue';
 import { formatCents } from '@/domain/units';
 import { Badge, Card, EmptyState, Field, Modal, Notice, SelectInput, Stat, TextInput, UnitInput } from '@/ui';
+import { BrandLogo } from '@/ui/BrandLogo';
 import { IconAlert, IconCash, IconCheck, IconDoc } from '@/ui/icons';
 import { invoiceDocument } from '@/lib/document';
 import { currentInvoiceQuote, invoiceGeometryState, invoiceReleaseBlocker } from '@/domain/approval';
@@ -490,6 +491,7 @@ export function BillingTab({ job, profile }: JobTabProps) {
           <div className="doc-preview">
             <div className="doc-head">
               <div>
+                <BrandLogo />
                 <h2>{previewDoc.business.name}</h2>
                 <div className="small" style={{ marginTop: 4, color: '#4d5c69' }}>
                   {previewDoc.business.detail.map((line) => (
