@@ -1,3 +1,4 @@
+import { readFileSync } from 'node:fs';
 import { deflateSync, inflateSync } from 'node:zlib';
 import { describe, expect, it } from 'vitest';
 import { PDFDict, PDFDocument, PDFName, PDFRawStream } from 'pdf-lib';
@@ -489,5 +490,17 @@ describe('the business logo on a document', () => {
       expect(withLogo).toContain(word);
     }
     expect(withLogo.length).toBeGreaterThan(without.length);
+  });
+});
+
+describe('the logo that ships with the app', () => {
+  it('is a PNG the PDF renderer can embed, and it goes on the letterhead', async () => {
+    const bytes = readFileSync('public/branding/logo.png');
+    expect(Array.from(bytes.subarray(0, 4))).toEqual([0x89, 0x50, 0x4e, 0x47]);
+
+    const doc = quoteDocument({ quote, job, customer, company, catalogueVerified: false });
+    const parsed = await PDFDocument.load(await renderPdf(doc, { logo: new Uint8Array(bytes) }));
+    expect(imageCount(parsed)).toBe(1);
+    expect(pdfText(parsed)).toContain('Q-0003');
   });
 });

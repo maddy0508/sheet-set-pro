@@ -9,7 +9,7 @@ export function BrandLogo({ height = 40 }: { height?: number }) {
   if (missing) return null;
   return (
     <img
-      src={`${import.meta.env.BASE_URL}brand/logo.png`}
+      src={`${import.meta.env.BASE_URL}branding/logo.png`}
       alt=""
       height={height}
       style={{ display: 'block', maxWidth: 240, marginBottom: 10 }}

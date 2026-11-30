@@ -329,7 +329,7 @@ export async function downloadPdf(doc: CommercialDocument): Promise<void> {
 export async function loadBrandLogo(): Promise<Uint8Array | null> {
   try {
     const base = import.meta.env.BASE_URL ?? '/';
-    const response = await fetch(`${base}brand/logo.png`);
+    const response = await fetch(`${base}branding/logo.png`);
     if (!response.ok) return null;
     return new Uint8Array(await response.arrayBuffer());
   } catch {
