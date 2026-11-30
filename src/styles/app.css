@@ -697,6 +697,17 @@ table.data {
   border-collapse: collapse;
   font-size: 13px;
 }
+
+/* The nine-column planes table was 62 px wider than its card at 1440 px, so one column sat behind
+   a scrollbar on a screen with room to spare. Wide screens give the horizontal padding back; no
+   table ever gets wider from this, only the ones that were cramped get the room. */
+@media (min-width: 1280px) {
+  table.data thead th,
+  table.data tbody td {
+    padding-left: 12px;
+    padding-right: 12px;
+  }
+}
 table.data thead th {
   text-align: left;
   font-size: 9.5px;
