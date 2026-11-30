@@ -134,6 +134,8 @@ function checkReferences(state: AppState): string[] {
   const jobs = index(state.jobs);
   const catalogue = index(state.catalogue);
   const evidence = index(state.evidence);
+  const revisions = index(state.geometryRevisions);
+  const snapshots = index(state.snapshots);
   const quotes = index(state.quotes);
   const invoices = index(state.invoices);
   const payments = index(state.payments);
@@ -145,6 +147,27 @@ function checkReferences(state: AppState): string[] {
     }
     if (job.profileId !== null && !catalogue.has(job.profileId)) {
       problems.push(`${where} names catalogue profile ${job.profileId}, which is not in the backup.`);
+    }
+    // An approval names a revision and a calculation. A restore that dropped either would turn a
+    // specific approval into a claim that cannot be checked.
+    // A backup written before the binding existed has no field at all, which reads as no binding.
+    const approvedRevisionId = job.operatorApprovedRevisionId ?? null;
+    const approvedSnapshotId = job.operatorApprovedSnapshotId ?? null;
+    if (approvedRevisionId !== null) {
+      const revision = revisions.get(approvedRevisionId);
+      if (!revision) {
+        problems.push(`${where} is approved against revision ${approvedRevisionId}, which is not in the backup.`);
+      } else if (revision.jobId !== job.id) {
+        problems.push(`${where} is approved against revision ${approvedRevisionId}, which belongs to another job.`);
+      }
+    }
+    if (approvedSnapshotId !== null) {
+      const snapshot = snapshots.get(approvedSnapshotId);
+      if (!snapshot) {
+        problems.push(`${where} is approved against calculation ${approvedSnapshotId}, which is not in the backup.`);
+      } else if (snapshot.jobId !== job.id) {
+        problems.push(`${where} is approved against calculation ${approvedSnapshotId}, which belongs to another job.`);
+      }
     }
   });
 

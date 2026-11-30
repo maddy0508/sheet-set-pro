@@ -23,6 +23,15 @@ const RECT: OutlinePoint[] = [
   { xMm: 0, yMm: 4000 },
 ];
 
+const IMAGERY = {
+  source: 'aerial_provider' as const,
+  provider: 'Example Aerial Survey',
+  capturedAt: '2026-11-02',
+  licence: 'measurement_permitted' as const,
+  attribution: '© Example Aerial Survey',
+  reference: 'synthetic-aerial.jpg',
+};
+
 /** Aerial provenance with a declared scale: the ordinary path from the AI proposal. */
 const AERIAL: GeometryProvenance = {
   kind: 'aerial',
@@ -38,6 +47,7 @@ const AERIAL: GeometryProvenance = {
     { name: 'SAM 2.1', version: 'fixture-1.0' },
   ],
   capturedAt: '2026-11-20T02:00:00.000Z',
+  imagery: IMAGERY,
   method: 'Synthetic imagery with a declared 100 mm per pixel scale.',
 };
 
@@ -50,6 +60,7 @@ const MANUAL: GeometryProvenance = {
   groundSampleMmPerPx: null,
   georeferencing: 'none',
   aiModels: [],
+  imagery: null,
   method: 'Entered on site.',
 };
 
@@ -114,6 +125,52 @@ describe('a geometry revision records what was proposed', () => {
   it('accepts manually entered geometry without imagery, because the frame is already millimetres', () => {
     const revision = buildRevision(draft({ provenance: MANUAL }));
     expect(revision.readiness.state).toBe('READY');
+  });
+});
+
+
+describe('aerial geometry carries the licence of the imagery it was traced from', () => {
+  it('blocks aerial geometry whose imagery licence was never recorded', () => {
+    const revision = buildRevision(draft({ provenance: { ...AERIAL, imagery: null } }));
+    expect(revision.readiness.state).toBe('BLOCKED');
+    expect(revision.readiness.blocking.join(' ')).toMatch(/licence/i);
+    expect(() =>
+      acceptRevision([revision], revision.id, { now: '2026-11-28T01:00:00.000Z', makePlaneId: () => 'p' }),
+    ).toThrow(GeometryRevisionError);
+  });
+
+  it('blocks aerial geometry from imagery whose licence is explicitly unknown', () => {
+    const revision = buildRevision(
+      draft({ provenance: { ...AERIAL, imagery: { ...IMAGERY, licence: 'unknown' } } }),
+    );
+    expect(revision.readiness.state).toBe('BLOCKED');
+    expect(revision.readiness.blocking.join(' ')).toMatch(/licence is not recorded/i);
+  });
+
+  it('measures from imagery licensed for measurement without a licence warning', () => {
+    const revision = buildRevision(draft({ provenance: { ...AERIAL, imagery: IMAGERY } }));
+    expect(revision.readiness.state).toBe('READY');
+    expect(revision.readiness.warnings.join(' ')).not.toMatch(/reference only/i);
+    expect(revision.provenance.imagery).toEqual(IMAGERY);
+  });
+
+  it('still allows reference-only imagery to be traced, and says every dimension needs confirming', () => {
+    const referenceOnly = { ...IMAGERY, licence: 'reference_only' as const };
+    const revision = buildRevision(draft({ provenance: { ...AERIAL, imagery: referenceOnly } }));
+    expect(revision.readiness.state).toBe('READY');
+    expect(revision.readiness.warnings.join(' ')).toMatch(/reference only/i);
+  });
+
+  it('does not let a licence stand in for a verified measurement: no control dimensions, no order grade', () => {
+    const revision = buildRevision(draft({ provenance: { ...AERIAL, imagery: IMAGERY } }));
+    const accepted = acceptRevision([revision], revision.id, {
+      now: '2026-11-28T01:00:00.000Z',
+      makePlaneId: () => 'p',
+    });
+    expect(accepted.revisions[0].state).toBe('ACCEPTED');
+    // The licence permits measuring; it does not measure anything. The revision records the
+    // imagery it came from and nothing about accuracy.
+    expect(accepted.revisions[0].provenance.imagery?.licence).toBe('measurement_permitted');
   });
 });
 

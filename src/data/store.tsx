@@ -64,6 +64,7 @@ import {
   type GeometryProvenance,
   type GeometryRevision,
 } from '@/domain/geometryRevision';
+import type { ImageryRecord } from '@/domain/imagery';
 import type { AffineTransform } from '@/domain/geo';
 import type { AnalysisResult } from '@/data/aiService';
 import type { OutlinePoint } from '@/domain/outline';
@@ -76,6 +77,7 @@ import {
   quoteGeometryState,
   quoteReleaseBlocker,
   releaseBlocker,
+  type ApprovalBinding,
 } from '@/domain/approval';
 import { planRunMm } from '@/domain/roof3d';
 import { captureInvoiceSnapshot, captureQuoteSnapshot } from '@/lib/document';
@@ -110,6 +112,8 @@ export type StagedAerialOutline = {
   candidateId: string | null;
   transform: AffineTransform;
   imageRef: string | null;
+  /** Where the imagery came from and what its licence allows. Carried into the geometry provenance. */
+  imagery: ImageryRecord | null;
   /** An outline traced on a captured raster, already in plan millimetres. */
   manualOutlineMm?: OutlinePoint[] | null;
   /** Where the imagery came from, when it was a map capture rather than an uploaded file. */
@@ -144,6 +148,59 @@ function withActivity(
   detail: string,
 ): ActivityEvent[] {
   return [{ id: uid(), at: nowIso(), type, subjectType, subjectId, detail }, ...state.activity].slice(0, 500);
+}
+
+/** The revision the job would be built from: the most recently accepted one. */
+function acceptedRevisionFor(state: AppState, jobId: string): GeometryRevision | null {
+  const accepted = state.geometryRevisions.filter(
+    (revision) => revision.jobId === jobId && revision.state === 'ACCEPTED',
+  );
+  if (accepted.length === 0) return null;
+  return accepted.reduce((newest, revision) => (revision.revision > newest.revision ? revision : newest));
+}
+
+/** The newest calculation recorded for a revision: the numbers a release would be made from. */
+function newestSnapshotFor(state: AppState, jobId: string, revisionId: string): CalcSnapshot | null {
+  const matching = state.snapshots.filter(
+    (snapshot) => snapshot.jobId === jobId && snapshot.geometryRevisionId === revisionId,
+  );
+  if (matching.length === 0) return null;
+  return matching.reduce((newest, snapshot) =>
+    Date.parse(snapshot.createdAt) > Date.parse(newest.createdAt) ? snapshot : newest,
+  );
+}
+
+/** What the job is calculated from right now: the accepted revision and its newest calculation. */
+function approvalBindingFor(state: AppState, jobId: string): ApprovalBinding {
+  const revision = acceptedRevisionFor(state, jobId);
+  return {
+    acceptedRevisionId: revision?.id ?? null,
+    newestSnapshotId: revision ? (newestSnapshotFor(state, jobId, revision.id)?.id ?? null) : null,
+  };
+}
+
+/** An approval covers one revision and one calculation; anything else withdraws it. */
+function withdrawForGeometryChange(state: AppState, jobId: string, detail: string): AppState {
+  const job = state.jobs.find((candidate) => candidate.id === jobId);
+  if (!job?.operatorApproved) return state;
+  const at = nowIso();
+  return {
+    ...state,
+    jobs: state.jobs.map((candidate) =>
+      candidate.id === jobId
+        ? {
+            ...candidate,
+            operatorApproved: false,
+            operatorApprovedAt: null,
+            operatorApprovedFingerprint: null,
+            operatorApprovedRevisionId: null,
+            operatorApprovedSnapshotId: null,
+            updatedAt: at,
+          }
+        : candidate,
+    ),
+    activity: withActivity(state, 'job.approval.withdrawn', 'job', jobId, detail),
+  };
 }
 
 export type Actions = {
@@ -747,6 +804,10 @@ export function AppStoreProvider({ children }: { children: ReactNode }) {
           operatorApprovedAt: input.operatorApprovedAt ?? existing?.operatorApprovedAt ?? null,
           operatorApprovedFingerprint:
             input.operatorApprovedFingerprint ?? existing?.operatorApprovedFingerprint ?? null,
+          operatorApprovedRevisionId:
+            input.operatorApprovedRevisionId ?? existing?.operatorApprovedRevisionId ?? null,
+          operatorApprovedSnapshotId:
+            input.operatorApprovedSnapshotId ?? existing?.operatorApprovedSnapshotId ?? null,
           createdAt: existing?.createdAt ?? nowIso(),
           updatedAt: nowIso(),
         };
@@ -765,6 +826,8 @@ export function AppStoreProvider({ children }: { children: ReactNode }) {
         delete safe.operatorApproved;
         delete safe.operatorApprovedAt;
         delete safe.operatorApprovedFingerprint;
+        delete safe.operatorApprovedRevisionId;
+        delete safe.operatorApprovedSnapshotId;
         commit((prev) => ({
           ...prev,
           jobs: prev.jobs.map((j) => (j.id === id ? { ...j, ...safe, updatedAt: nowIso() } : j)),
@@ -779,6 +842,21 @@ export function AppStoreProvider({ children }: { children: ReactNode }) {
         if (planes.length === 0) {
           return { ok: false, message: 'Capture at least one roof plane before recording approval.' };
         }
+        const revision = acceptedRevisionFor(current, jobId);
+        if (!revision) {
+          return {
+            ok: false,
+            message:
+              'Accept a roof geometry revision before recording approval. The approval has to name the revision the roof would be built from.',
+          };
+        }
+        const snapshot = newestSnapshotFor(current, jobId, revision.id);
+        if (!snapshot) {
+          return {
+            ok: false,
+            message: `Record a calculation for revision ${revision.revision} before approving it. The approval has to name the numbers the roof would be cut from.`,
+          };
+        }
         const geometryFingerprint = geometryApprovalFingerprint(planes);
         const at = nowIso();
         commit((prev) => ({
@@ -790,6 +868,8 @@ export function AppStoreProvider({ children }: { children: ReactNode }) {
                   operatorApproved: true,
                   operatorApprovedAt: at,
                   operatorApprovedFingerprint: geometryFingerprint,
+                  operatorApprovedRevisionId: revision.id,
+                  operatorApprovedSnapshotId: snapshot.id,
                   updatedAt: at,
                 }
               : j,
@@ -799,7 +879,9 @@ export function AppStoreProvider({ children }: { children: ReactNode }) {
             'job.approval.recorded',
             'job',
             jobId,
-            `Roof revision ${geometryFingerprint.slice(0, 12)} approved by the operator (${planes.length} plane${planes.length === 1 ? '' : 's'}).`,
+            `Revision ${revision.revision} and its calculation approved by the operator (${planes.length} plane${
+              planes.length === 1 ? '' : 's'
+            }).`,
           ),
         }));
         return { ok: true };
@@ -808,9 +890,11 @@ export function AppStoreProvider({ children }: { children: ReactNode }) {
       withdrawApproval: (jobId) =>
         commit((prev) => {
           const job = prev.jobs.find((j) => j.id === jobId);
-          const detail = job?.operatorApprovedFingerprint
-            ? `Approval withdrawn for roof revision ${job.operatorApprovedFingerprint.slice(0, 12)}.`
-            : 'Operator approval withdrawn.';
+          const detail = job?.operatorApprovedRevisionId
+            ? `Approval withdrawn for roof revision ${job.operatorApprovedRevisionId}.`
+            : job?.operatorApprovedFingerprint
+              ? `Approval withdrawn for roof revision ${job.operatorApprovedFingerprint.slice(0, 12)}.`
+              : 'Operator approval withdrawn.';
           return {
             ...prev,
             jobs: prev.jobs.map((j) =>
@@ -820,6 +904,8 @@ export function AppStoreProvider({ children }: { children: ReactNode }) {
                     operatorApproved: false,
                     operatorApprovedAt: null,
                     operatorApprovedFingerprint: null,
+                    operatorApprovedRevisionId: null,
+                    operatorApprovedSnapshotId: null,
                     updatedAt: nowIso(),
                   }
                 : j,
@@ -1076,7 +1162,7 @@ export function AppStoreProvider({ children }: { children: ReactNode }) {
         if (!job) return { ok: false, message: 'Job not found.' };
         // A quote is a commercial release of the geometry it was priced from.
         const planes = current.planes.filter((plane) => plane.jobId === jobId);
-        const approvalBlocker = releaseBlocker(job, planes);
+        const approvalBlocker = releaseBlocker(job, planes, approvalBindingFor(current, jobId));
         if (approvalBlocker) return { ok: false, message: approvalBlocker };
         const geometryFingerprint = geometryApprovalFingerprint(planes);
         // One revision, one quote. Without this a double tap on Issue quote produced two live
@@ -1382,21 +1468,41 @@ export function AppStoreProvider({ children }: { children: ReactNode }) {
       },
 
       recordSnapshot: (snapshot) =>
-        commit((prev) => ({
-          ...prev,
-          snapshots: [
-            {
-              ...stampCatalogueRevision(
-                stampGeometryRevision(snapshot, prev.geometryRevisions),
-                prev.jobs,
-                prev.catalogue,
+        commit((prev) => {
+          const recorded: CalcSnapshot = {
+            ...stampCatalogueRevision(
+              stampGeometryRevision(snapshot, prev.geometryRevisions),
+              prev.jobs,
+              prev.catalogue,
+            ),
+            id: uid(),
+            createdAt: nowIso(),
+          };
+          const next: AppState = { ...prev, snapshots: [recorded, ...prev.snapshots].slice(0, 200) };
+          const job = prev.jobs.find((candidate) => candidate.id === recorded.jobId);
+          if (!job?.operatorApproved || !job.operatorApprovedSnapshotId) return next;
+          const approved = prev.snapshots.find((candidate) => candidate.id === job.operatorApprovedSnapshotId);
+          const sameNumbers =
+            approved !== undefined &&
+            approved.geometryRevisionId === recorded.geometryRevisionId &&
+            approved.inputFingerprint === recorded.inputFingerprint &&
+            approved.outputFingerprint === recorded.outputFingerprint;
+          if (sameNumbers) {
+            // An identical calculation is the same number on the same roof, so the approval
+            // follows the newer record rather than being withdrawn over a duplicate.
+            return {
+              ...next,
+              jobs: next.jobs.map((candidate) =>
+                candidate.id === job.id ? { ...candidate, operatorApprovedSnapshotId: recorded.id } : candidate,
               ),
-              id: uid(),
-              createdAt: nowIso(),
-            },
-            ...prev.snapshots,
-          ].slice(0, 200),
-        })),
+            };
+          }
+          return withdrawForGeometryChange(
+            next,
+            job.id,
+            'Approval withdrawn: the roof was recalculated after it was approved. Approve the new calculation before release.',
+          );
+        }),
 
       stageAerialOutline: (staged) => {
         stagedAerial.current = staged;
@@ -1459,7 +1565,7 @@ export function AppStoreProvider({ children }: { children: ReactNode }) {
           try {
             const acceptance = acceptRevision(prev.geometryRevisions, revisionId, { now: nowIso(), makePlaneId: uid });
             if (acceptance.planes.length === 0) return prev;
-            return {
+            const accepted: AppState = {
               ...prev,
               geometryRevisions: acceptance.revisions,
               planes: [...prev.planes.filter((plane) => plane.jobId !== target.jobId), ...acceptance.planes],
@@ -1473,6 +1579,15 @@ export function AppStoreProvider({ children }: { children: ReactNode }) {
                 }, ${formatAreaM2(target.metrics.slopeAreaMm2)} of roof.`,
               ),
             };
+            // The approval named the revision it covered. A different revision is a different
+            // roof, so the approval does not carry over.
+            return prev.jobs.find((job) => job.id === target.jobId)?.operatorApprovedRevisionId === target.id
+              ? accepted
+              : withdrawForGeometryChange(
+                  accepted,
+                  target.jobId,
+                  `Approval withdrawn: revision ${target.revision} became the accepted roof after it was approved.`,
+                );
           } catch (error) {
             outcome = {
               ok: false,
@@ -1605,6 +1720,8 @@ export function AppStoreProvider({ children }: { children: ReactNode }) {
                 operatorApproved: false,
                 operatorApprovedAt: null,
                 operatorApprovedFingerprint: null,
+                operatorApprovedRevisionId: null,
+                operatorApprovedSnapshotId: null,
                 createdAt: stamp,
                 updatedAt: stamp,
               },

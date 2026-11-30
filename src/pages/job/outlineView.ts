@@ -1,4 +1,5 @@
 import type { GeometryRevision } from '@/domain/geometryRevision';
+import { describeImagery } from '@/domain/imagery';
 import { outlineAreaMm2, outlineBounds, outlinePerimeterMm, type OutlinePoint } from '@/domain/outline';
 import {
   planePlanAreaMm2,
@@ -217,7 +218,9 @@ export function revisionSummary(revisions: GeometryRevision[]): RevisionRow[] {
       title: `Revision ${revision.revision}`,
       detail: `${revision.state.toLowerCase()} · ${revision.metrics.planeCount} plane${
         revision.metrics.planeCount === 1 ? '' : 's'
-      } · ${formatAreaM2(revision.metrics.slopeAreaMm2)}${stamp}`,
+      } · ${formatAreaM2(revision.metrics.slopeAreaMm2)}${stamp}${
+        revision.provenance.kind === 'aerial' ? ` · ${describeImagery(revision.provenance.imagery)}` : ''
+      }`,
       state: revision.state,
     };
   });

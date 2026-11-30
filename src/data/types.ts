@@ -61,6 +61,10 @@ export type Job = {
   operatorApprovedAt: string | null;
   /** Fingerprint of the roof geometry the operator approved. */
   operatorApprovedFingerprint: string | null;
+  /** The roof revision the approval covers. Null for approvals recorded before revisions were bound. */
+  operatorApprovedRevisionId: string | null;
+  /** The calculation the approval covers: the numbers a release would be made from. */
+  operatorApprovedSnapshotId: string | null;
   /**
    * Gutter overhang for this job, in millimetres of horizontal projection. Sheets run past
    * the eave by this much, so the sheeted area and sheet lengths include it. A plane can

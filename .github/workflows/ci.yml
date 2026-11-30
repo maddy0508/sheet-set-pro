@@ -10,8 +10,9 @@
 name: CI
 
 on:
+  # Every pull request is checked, whatever branch it targets: a stacked pull request is still
+  # going to be merged, and its checks are the evidence that it can be.
   pull_request:
-    branches: [main]
   push:
     branches: [main]
   workflow_dispatch:

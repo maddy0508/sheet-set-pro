@@ -60,6 +60,31 @@ export function JobWorkspace() {
   const measurements = useMemo(() => state.measurements.filter((m) => m.jobId === jobId), [state.measurements, jobId]);
   const profile = state.catalogue.find((p) => p.id === job?.profileId) ?? null;
 
+  // An approval names a revision and a calculation, so the screen has to know which ones are
+  // current before it can offer the approval.
+  const acceptedRevision = useMemo(() => {
+    const accepted = state.geometryRevisions.filter(
+      (revision) => revision.jobId === jobId && revision.state === 'ACCEPTED',
+    );
+    if (accepted.length === 0) return null;
+    return accepted.reduce((newest, revision) => (revision.revision > newest.revision ? revision : newest));
+  }, [state.geometryRevisions, jobId]);
+  const acceptedSnapshot = useMemo(() => {
+    if (!acceptedRevision) return null;
+    const matching = state.snapshots.filter(
+      (snapshot) => snapshot.jobId === jobId && snapshot.geometryRevisionId === acceptedRevision.id,
+    );
+    if (matching.length === 0) return null;
+    return matching.reduce((newest, snapshot) =>
+      Date.parse(snapshot.createdAt) > Date.parse(newest.createdAt) ? snapshot : newest,
+    );
+  }, [state.snapshots, jobId, acceptedRevision]);
+  const approvalGap = !acceptedRevision
+    ? 'Accept a roof geometry revision on the Roof tab before approving: the approval has to name the revision the roof would be built from.'
+    : !acceptedSnapshot
+      ? `Record a calculation for revision ${acceptedRevision.revision} on the Layout tab before approving: the approval has to name the numbers the roof would be cut from.`
+      : null;
+
   const computation = useMemo(
     () => (job ? computeJob({ job, planes, flashings, measurements, profile }) : null),
     [job, planes, flashings, measurements, profile],
@@ -286,12 +311,19 @@ export function JobWorkspace() {
                   {computation.approval.state === 'CURRENT' ? (
                     <Notice tone="ok" icon={<IconCheck />}>
                       Approved {new Date(computation.approval.approvedAt).toLocaleString('en-AU')} for roof revision{' '}
-                      <span className="mono">{computation.approval.fingerprint.slice(0, 12)}</span>. Any change to the
-                      roof geometry will make this approval stale.
+                      {acceptedRevision ? <strong>{acceptedRevision.revision}</strong> : null} and its calculation{' '}
+                      <span className="mono">{(job.operatorApprovedSnapshotId ?? '').slice(0, 8)}</span> (
+                      <span className="mono">{computation.approval.fingerprint.slice(0, 12)}</span>). A different
+                      revision or a recalculation makes this approval stale.
                     </Notice>
                   ) : (
                     <Notice tone={computation.approval.state === 'STALE' ? 'warn' : 'info'} icon={<IconAlert />}>
                       {computation.approval.reason}
+                    </Notice>
+                  )}
+                  {approvalGap && (
+                    <Notice tone="info" icon={<IconAlert />}>
+                      {approvalGap}
                     </Notice>
                   )}
                   <div className="row" style={{ gap: 8, marginTop: 12 }}>
@@ -299,7 +331,7 @@ export function JobWorkspace() {
                       type="button"
                       className="btn btn-primary btn-sm"
                       onClick={() => actions.approveGeometry(job.id)}
-                      disabled={planes.length === 0}
+                      disabled={planes.length === 0 || approvalGap !== null}
                     >
                       {computation.approval.state === 'CURRENT' ? 'Re-approve this revision' : 'Approve this roof revision'}
                     </button>

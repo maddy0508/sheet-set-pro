@@ -617,3 +617,86 @@ describe('restoring a backup', () => {
     expect(prepared.state.activity[0].type).toBe('workspace.restored');
   });
 });
+
+describe('an approval that names its revision and calculation', () => {
+  const approvedJob = (over: Partial<AppState['jobs'][number]> = {}) => ({
+    ...workspace().jobs[0],
+    operatorApproved: true,
+    operatorApprovedAt: AT,
+    operatorApprovedFingerprint: '0123456789abcdef',
+    operatorApprovedRevisionId: 'r1',
+    operatorApprovedSnapshotId: 's1',
+    ...over,
+  });
+
+  const revision = {
+    id: 'r1',
+    jobId: 'j1',
+    revision: 1,
+    state: 'ACCEPTED' as const,
+    outline: [],
+    planes: [],
+    features: [],
+    metrics: { outlineAreaMm2: 0, planAreaMm2: 0, slopeAreaMm2: 0, perimeterMm: 0, planeCount: 0 },
+    readiness: { state: 'READY' as const, blocking: [], warnings: [] },
+    provenance: {
+      kind: 'manual' as const,
+      imageRef: null,
+      imageWidthPx: null,
+      imageHeightPx: null,
+      groundSampleMmPerPx: null,
+      crsEpsg: null,
+      georeferencing: 'none' as const,
+      controlPointResidualRm: null,
+      aiModels: [],
+      capturedAt: null,
+      imagery: null,
+      method: 'Test.',
+    },
+    aiProposal: null,
+    operatorEdits: 0,
+    fingerprint: 'revision-1',
+    createdAt: AT,
+    acceptedAt: AT,
+    supersededById: null,
+  };
+
+  const withRevision = (over: Partial<AppState['jobs'][number]> = {}) => {
+    const state = workspace();
+    return {
+      ...state,
+      jobs: [approvedJob(over)],
+      geometryRevisions: [revision],
+      snapshots: state.snapshots.map((snapshot) => ({ ...snapshot, geometryRevisionId: 'r1' })),
+    };
+  };
+
+  it('accepts an approval whose revision and calculation are in the backup', () => {
+    expect(problemsOf(withRevision())).toEqual([]);
+  });
+
+  it('rejects an approval naming a revision that is not in the backup', () => {
+    const state = withRevision();
+    expect(problemsOf({ ...state, geometryRevisions: [] }).join(' ')).toMatch(
+      /is approved against revision r1, which is not in the backup/,
+    );
+  });
+
+  it('rejects an approval naming a calculation that is not in the backup', () => {
+    const state = withRevision();
+    expect(problemsOf({ ...state, snapshots: [] }).join(' ')).toMatch(
+      /is approved against calculation s1, which is not in the backup/,
+    );
+  });
+
+  it('rejects an approval naming a revision that belongs to another job', () => {
+    const state = withRevision();
+    const otherJobRevision = { ...revision, id: 'r2', jobId: 'j2' };
+    const problems = problemsOf({
+      ...state,
+      geometryRevisions: [otherJobRevision],
+      jobs: [{ ...approvedJob({ operatorApprovedRevisionId: 'r2' }) }, { ...state.jobs[0], id: 'j2', jobNumber: 'J-0002' }],
+    });
+    expect(problems.join(' ')).toMatch(/is approved against revision r2, which belongs to another job/);
+  });
+});

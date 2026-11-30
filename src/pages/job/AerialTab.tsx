@@ -19,10 +19,20 @@ import {
   transformFromDeclaredGsd,
   type PixelPoint,
 } from '@/domain/geo';
-import type { MapCapture } from '@/domain/mapCapture';
+import { captureReference, type MapCapture } from '@/domain/mapCapture';
+import {
+  IMAGERY_LICENCES,
+  IMAGERY_SOURCES,
+  describeImagery,
+  imageryFromCapture,
+  imageryIssues,
+  type ImageryLicence,
+  type ImageryRecord,
+  type ImagerySource,
+} from '@/domain/imagery';
 import { formatAreaM2, formatMm } from '@/domain/units';
 import { configuredMapTilerKey, searchAddress } from '@/data/mapTiler';
-import { Badge, Card, Field, Notice, TextInput } from '@/ui';
+import { Badge, Card, Field, Notice, SelectInput, TextInput } from '@/ui';
 import { AerialMap } from './AerialMap';
 import { AerialWorkspace } from './AerialWorkspace';
 import type { Job } from '@/data/types';
@@ -59,6 +69,12 @@ export function AerialTab({ job }: { job: Job }) {
   const [capture, setCapture] = useState<MapCapture | null>(null);
   const [siteCentre, setSiteCentre] = useState<{ lat: number; lng: number } | null>(null);
   const [findingSite, setFindingSite] = useState(false);
+  // Nothing is assumed about the licence: the operator states it, and 'unknown' blocks measuring.
+  const [imagerySource, setImagerySource] = useState<ImagerySource>('aerial_provider');
+  const [imageryProvider, setImageryProvider] = useState('');
+  const [imageryCapturedAt, setImageryCapturedAt] = useState('');
+  const [imageryLicence, setImageryLicence] = useState<ImageryLicence>('unknown');
+  const [imageryAttribution, setImageryAttribution] = useState('');
   const objectUrl = useRef<string | null>(null);
 
   useEffect(() => {
@@ -238,6 +254,39 @@ export function AerialTab({ job }: { job: Job }) {
     setRecorded(evidence.id);
   }
 
+  // A map capture already knows its provider, credit line and moment of capture, so those are
+  // carried across. The licence is not: only the operator can say what the provider's terms allow.
+  useEffect(() => {
+    if (!capture) return;
+    setImageryProvider((current) => current || capture.provider);
+    setImageryAttribution((current) => current || capture.attribution);
+    setImageryCapturedAt((current) => current || capture.capturedAt.slice(0, 10));
+  }, [capture]);
+
+  const imagery: ImageryRecord = useMemo(
+    () =>
+      capture
+        ? imageryFromCapture(
+            {
+              provider: imageryProvider,
+              attribution: imageryAttribution,
+              capturedAt: imageryCapturedAt.trim() ? imageryCapturedAt.trim() : null,
+              reference: captureReference(capture),
+            },
+            imageryLicence,
+          )
+        : {
+            source: imagerySource,
+            provider: imageryProvider,
+            capturedAt: imageryCapturedAt.trim() ? imageryCapturedAt.trim() : null,
+            licence: imageryLicence,
+            attribution: imageryAttribution,
+            reference: image?.file.name ?? imageUrl.trim(),
+          },
+    [capture, imagerySource, imageryProvider, imageryCapturedAt, imageryLicence, imageryAttribution, image, imageUrl],
+  );
+  const imageryReport = useMemo(() => imageryIssues(imagery), [imagery]);
+
   const aiReady = health?.status === 'ready';
 
   return (
@@ -408,10 +457,112 @@ export function AerialTab({ job }: { job: Job }) {
         )}
       </Card>
 
+      <Card
+        title="Where this imagery came from"
+        subtitle="The source, the capture date and what the licence allows — recorded with any geometry traced from it"
+        action={
+          <Badge tone={imageryReport.blocking.length === 0 ? 'ok' : 'warn'}>
+            {imageryReport.blocking.length === 0 ? describeImagery(imagery) : 'Licence not recorded'}
+          </Badge>
+        }
+      >
+        <div className="grid two" style={{ gap: 16 }}>
+          <div>
+            <Field label="Imagery source">
+              <SelectInput
+                value={capture ? 'aerial_provider' : imagerySource}
+                onChange={(event) => setImagerySource(event.target.value as ImagerySource)}
+                data-testid="imagery-source"
+                disabled={Boolean(capture)}
+              >
+                {IMAGERY_SOURCES.map((option) => (
+                  <option key={option.value} value={option.value}>
+                    {option.label}
+                  </option>
+                ))}
+              </SelectInput>
+            </Field>
+            <Field label="Provider or device" hint="The imagery provider, a drone model, or the council dataset name">
+              <TextInput
+                value={imageryProvider}
+                onChange={(event) => setImageryProvider(event.target.value)}
+                placeholder="e.g. MapTiler satellite"
+                data-testid="imagery-provider"
+              />
+            </Field>
+            <Field label="Capture date" hint="Leave empty only if the provider did not state one">
+              <TextInput
+                type="date"
+                value={imageryCapturedAt}
+                onChange={(event) => setImageryCapturedAt(event.target.value)}
+                data-testid="imagery-captured-at"
+              />
+            </Field>
+          </div>
+          <div>
+            <Field
+              label="Licence"
+              hint="What the licence allows decides whether this imagery can be measured from. Nothing is assumed."
+            >
+              <SelectInput
+                value={imageryLicence}
+                onChange={(event) => setImageryLicence(event.target.value as ImageryLicence)}
+                data-testid="imagery-licence"
+              >
+                {IMAGERY_LICENCES.map((option) => (
+                  <option key={option.value} value={option.value}>
+                    {option.label}
+                  </option>
+                ))}
+              </SelectInput>
+            </Field>
+            <Field label="Attribution" hint="The credit line the licence requires">
+              <TextInput
+                value={imageryAttribution}
+                onChange={(event) => setImageryAttribution(event.target.value)}
+                placeholder="e.g. © MapTiler © OpenStreetMap contributors"
+                data-testid="imagery-attribution"
+              />
+            </Field>
+            {imageryReport.blocking.length > 0 ? (
+              <Notice tone="danger">
+                <ul style={{ margin: 0, paddingLeft: 18 }}>
+                  {imageryReport.blocking.map((issue) => (
+                    <li key={issue} className="small">
+                      {issue}
+                    </li>
+                  ))}
+                </ul>
+              </Notice>
+            ) : (
+              <Notice tone="ok">
+                <div className="small" data-testid="imagery-ready">
+                  {imageryLicence === 'reference_only'
+                    ? 'Reference-only imagery: trace from it, then confirm every dimension on site before release.'
+                    : 'Recorded. Every geometry revision traced from this imagery will carry this record.'}
+                </div>
+              </Notice>
+            )}
+            {imageryReport.warnings.length > 0 && (
+              <Notice tone="warn">
+                <ul style={{ margin: 0, paddingLeft: 18 }}>
+                  {imageryReport.warnings.map((issue) => (
+                    <li key={issue} className="small">
+                      {issue}
+                    </li>
+                  ))}
+                </ul>
+              </Notice>
+            )}
+          </div>
+        </div>
+      </Card>
+
       {capture && (
         <AerialWorkspace
           job={job}
           capture={capture}
+          imagery={imagery}
           health={health}
           serviceUrl={serviceUrl}
           onDiscard={() => setCapture(null)}
@@ -487,11 +638,13 @@ export function AerialTab({ job }: { job: Job }) {
               <button
                 type="button"
                 className="btn btn-primary"
-                disabled={!result || !calibration || selected.length === 0}
+                disabled={!result || !calibration || selected.length === 0 || imageryReport.blocking.length > 0}
                 title={
-                  calibration
-                    ? 'Carry the proposed outline into the roof outline editor, where pitch and planes are decided'
-                    : 'Declare the resolution and confirm north-up before using the proposal'
+                  imageryReport.blocking.length > 0
+                    ? 'Record where the imagery came from and what its licence allows before using the proposal'
+                    : calibration
+                      ? 'Carry the proposed outline into the roof outline editor, where pitch and planes are decided'
+                      : 'Declare the resolution and confirm north-up before using the proposal'
                 }
                 onClick={() => {
                   const first = selected.find((candidate) => candidate.outline !== null);
@@ -502,6 +655,7 @@ export function AerialTab({ job }: { job: Job }) {
                     candidateId: first.id,
                     transform: calibration,
                     imageRef: image?.file.name ?? null,
+                    imagery,
                   });
                   navigate(`/jobs/${job.id}?tab=outline`);
                 }}

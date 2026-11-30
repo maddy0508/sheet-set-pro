@@ -18,6 +18,8 @@ const JOB: Job = {
   operatorApproved: false,
   operatorApprovedAt: null,
   operatorApprovedFingerprint: null,
+  operatorApprovedRevisionId: null,
+  operatorApprovedSnapshotId: null,
   gutterOverhangMm: 50,
   colour: null,
   requiredBy: null,

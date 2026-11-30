@@ -84,6 +84,11 @@ describe('the commercial path from a bare roof to a paid invoice', () => {
 
     run(() => actions().updateCompany({ abn: '00000000000', gstRegistered: true, gstRateBp: 1000, gstRateConfirmed: true }));
 
+    // An approval names the accepted revision and the calculation recorded against it, so the
+    // walkthrough accepts a revision and records the numbers before approving anything.
+    let acceptRevisionFor = (_outline: OutlinePoint[]) => undefined as void;
+    let recordCalc = (_output: string) => undefined as void;
+
     let jobId = '';
     run(() => {
       const customer = actions().saveCustomer({ name: 'Synthetic Customer Pty Ltd', email: 'customer@example.test' });
@@ -111,6 +116,35 @@ describe('the commercial path from a bare roof to a paid invoice', () => {
       });
     });
 
+    acceptRevisionFor = (outline) =>
+      run(() => {
+        const saved = actions().saveGeometryRevision(jobId, {
+          outline,
+          planes: planesFor(outline),
+          provenance: PROVENANCE,
+          aiProposal: null,
+          operatorEdits: 0,
+        });
+        expect(saved.ok).toBe(true);
+        expect(actions().acceptGeometryRevision(saved.revision!.id).ok).toBe(true);
+      });
+
+    recordCalc = (output) =>
+      run(() => {
+        actions().recordSnapshot({
+          jobId,
+          inputFingerprint: output,
+          outputFingerprint: output,
+          engineVersion: 'synthetic-flow/1',
+          totalSheets: 40,
+          totalSheetLengthMm: 86_560,
+          areaMm2: 34_624_000,
+          blockingIssues: 0,
+          executedIn: 'client',
+          isAuthoritative: false,
+        });
+      });
+
     const job = () => result.current.state.jobs.find((item) => item.id === jobId)!;
     expect(result.current.state.planes.filter((plane) => plane.jobId === jobId)).toHaveLength(PLANES.length);
     expect(result.current.state.measurements.filter((item) => item.jobId === jobId)).toHaveLength(1);
@@ -118,6 +152,12 @@ describe('the commercial path from a bare roof to a paid invoice', () => {
     // Nothing is released before the operator approves the roof on screen.
     const estimateId = run(() => actions().saveEstimate(jobId, LINES, 2000, 120_000).id);
     expect(run(() => actions().issueQuote(jobId, estimateId, null)).ok).toBe(false);
+    // No accepted revision yet: the approval cannot name what it covers.
+    expect(run(() => actions().approveGeometry(jobId)).ok).toBe(false);
+    acceptRevisionFor(RECT);
+    // A revision with no calculation recorded has no numbers to approve.
+    expect(run(() => actions().approveGeometry(jobId)).ok).toBe(false);
+    recordCalc('0123456789abcdef');
     run(() => actions().approveGeometry(jobId));
     expect(job().operatorApproved).toBe(true);
     expect(run(() => actions().issueQuote(jobId, estimateId, null))).toEqual({ ok: true });
@@ -225,6 +265,7 @@ describe('the commercial path from a bare roof to a paid invoice', () => {
     // The new roof cannot be released until it is approved again.
     const secondId = run(() => actions().saveEstimate(jobId, LINES, 2000, 120_000).id);
     expect(run(() => actions().issueQuote(jobId, secondId, null)).ok).toBe(false);
+    recordCalc('fedcba9876543210');
     run(() => actions().approveGeometry(jobId));
     expect(run(() => actions().issueQuote(jobId, secondId, null))).toEqual({ ok: true });
 

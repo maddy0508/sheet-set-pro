@@ -73,6 +73,7 @@ const MANUAL_PROVENANCE: GeometryProvenance = {
   controlPointResidualRm: null,
   aiModels: [],
   capturedAt: null,
+  imagery: null,
   method: 'Outline traced on site in the roof outline editor.',
 };
 
@@ -133,6 +134,7 @@ export function OutlineTab({ job, planes }: JobTabProps) {
           controlPointResidualRm: null,
           aiModels: [],
           capturedAt: capture?.capturedAt ?? null,
+          imagery: staged.imagery,
           method: [
             'Outline traced by the operator on the captured view.',
             ...(capture?.lines ?? []),
@@ -151,6 +153,7 @@ export function OutlineTab({ job, planes }: JobTabProps) {
       transform: staged.transform,
       pitchMicrodeg: null,
       fall,
+      imagery: staged.imagery,
     });
     setProposalNote({ blockers: proposal.blockers.map((blocker) => blocker.message), warnings: proposal.warnings });
     if (proposal.outline) {

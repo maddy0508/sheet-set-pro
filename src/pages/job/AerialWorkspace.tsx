@@ -17,6 +17,7 @@ import {
   captureSizeMm,
   type MapCapture,
 } from '@/domain/mapCapture';
+import { describeImagery, imageryIssues, type ImageryRecord } from '@/domain/imagery';
 import { outlineAreaMm2, outlinePerimeterMm, validateOutline, type OutlinePoint } from '@/domain/outline';
 import { formatAreaM2, formatMm } from '@/domain/units';
 import { Badge, Card, Field, Notice } from '@/ui';
@@ -36,12 +37,14 @@ import type { Job } from '@/data/types';
 type Props = {
   job: Job;
   capture: MapCapture;
+  /** Where the imagery came from and what its licence allows, as the operator recorded it. */
+  imagery: ImageryRecord;
   health: AiHealth | null;
   serviceUrl: string | null;
   onDiscard: () => void;
 };
 
-export function AerialWorkspace({ job, capture, health, serviceUrl, onDiscard }: Props) {
+export function AerialWorkspace({ job, capture, imagery, health, serviceUrl, onDiscard }: Props) {
   const { actions } = useStore();
   const navigate = useNavigate();
   const [outline, setOutline] = useState<OutlinePoint[]>([]);
@@ -59,6 +62,7 @@ export function AerialWorkspace({ job, capture, health, serviceUrl, onDiscard }:
     [capture],
   );
   const grade = useMemo(() => captureGrade(capture), [capture]);
+  const imageryReport = useMemo(() => imageryIssues(imagery), [imagery]);
   const gsdMm = capture.groundSampleMmPerPx;
 
   const report = useMemo(() => (outline.length >= 3 ? validateOutline(outline) : null), [outline]);
@@ -168,6 +172,7 @@ export function AerialWorkspace({ job, capture, health, serviceUrl, onDiscard }:
       sourceKind: 'aerial',
       note: [
         provenanceLines.join(' '),
+        `Imagery: ${describeImagery(imagery)}.`,
         result
           ? `AI proposals from ${result.provenance.map((model) => `${model.name} ${model.version}`).join(', ') || 'no model recorded'};`
           : 'Outline traced by the operator on the captured view;',
@@ -191,6 +196,7 @@ export function AerialWorkspace({ job, capture, health, serviceUrl, onDiscard }:
       candidateId: fromAi ? selectedCandidate : null,
       transform: fromAi ? analysisTransform() : transformFromDeclaredGsd(gsdMm),
       imageRef: reference,
+      imagery,
       manualOutlineMm: outline,
       capture: {
         provider: capture.provider,
@@ -307,11 +313,40 @@ export function AerialWorkspace({ job, capture, health, serviceUrl, onDiscard }:
           <button type="button" className="btn btn-secondary" onClick={recordEvidence} disabled={!measurements}>
             Record as aerial evidence
           </button>
-          <button type="button" className="btn btn-primary" onClick={sendToRoofEditor} disabled={outline.length < 3}>
+          <button
+            type="button"
+            className="btn btn-primary"
+            onClick={sendToRoofEditor}
+            disabled={outline.length < 3 || imageryReport.blocking.length > 0}
+            title={
+              imageryReport.blocking.length > 0
+                ? 'Record where the imagery came from and what its licence allows before carrying this outline into the roof editor'
+                : 'Carry this outline into the roof editor, where pitch and planes are decided'
+            }
+          >
             Send to roof editor
           </button>
         </div>
 
+        {imageryReport.blocking.length > 0 && (
+          <Notice tone="danger">
+            <div className="small">This capture cannot become a measurement source yet:</div>
+            {imageryReport.blocking.map((issue) => (
+              <div key={issue} className="small">
+                · {issue}
+              </div>
+            ))}
+          </Notice>
+        )}
+        {imageryReport.warnings.length > 0 && (
+          <Notice tone="warn">
+            {imageryReport.warnings.map((issue) => (
+              <div key={issue} className="small">
+                · {issue}
+              </div>
+            ))}
+          </Notice>
+        )}
         {!aiReady && (
           <Notice tone="warn">
             AI detection is unavailable, so the detector is disabled. Manual tracing above is the supported path and

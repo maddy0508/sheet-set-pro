@@ -90,6 +90,10 @@ export function normaliseState(saved: AppState): AppState {
     // Absent means the operator has not recorded it, which is a real state — never a default.
     colour: job.colour ?? null,
     requiredBy: job.requiredBy ?? null,
+    // Approvals recorded before they were bound to a revision and a calculation stay unbound:
+    // they keep their timestamp and fingerprint, and no revision is invented for them.
+    operatorApprovedRevisionId: job.operatorApprovedRevisionId ?? null,
+    operatorApprovedSnapshotId: job.operatorApprovedSnapshotId ?? null,
   }));
   merged.planes = merged.planes.map((plane) => ({ ...plane, eaveOverhangMm: plane.eaveOverhangMm ?? null }));
 
