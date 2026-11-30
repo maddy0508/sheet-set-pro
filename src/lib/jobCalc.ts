@@ -18,6 +18,7 @@ export function profileToContext(profile: CatalogueProfile | null): CatalogueCon
     maxLengthMm: profile.maxLengthMm,
     hasLapRule: profile.lapLongitudinalMm !== null && profile.lapTransverseMm !== null,
     verificationState: profile.verificationState,
+    sourceType: profile.sourceType,
   };
 }
 

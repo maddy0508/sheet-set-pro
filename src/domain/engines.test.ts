@@ -173,6 +173,26 @@ describe('validation', () => {
     const blockers = orderGradeBlockers([plane('P1', 3000, 3000)], verifiedCatalogue, 1, true);
     expect(blockers).toEqual([]);
   });
+
+  it('refuses order grade for a test record however complete it is', () => {
+    const blockers = orderGradeBlockers(
+      [plane('P1', 3000, 3000)],
+      { ...verifiedCatalogue, sourceType: 'TEST' },
+      1,
+      true,
+    );
+    expect(blockers).toEqual(['The selected product is a test record, so it cannot be ordered.']);
+  });
+
+  it('refuses order grade for synthetic development data', () => {
+    const blockers = orderGradeBlockers(
+      [plane('P1', 3000, 3000)],
+      { ...verifiedCatalogue, sourceType: 'SYNTHETIC' },
+      1,
+      true,
+    );
+    expect(blockers.join(' ')).toMatch(/synthetic development data/i);
+  });
 });
 
 describe('bill of materials', () => {

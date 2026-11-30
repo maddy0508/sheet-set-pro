@@ -105,6 +105,9 @@ export function orderGradeBlockers(profile: CatalogueProfile): string[] {
   if (profile.sourceType === 'SYNTHETIC') {
     blockers.push('This is a synthetic demonstration record, so it can never be used for real work.');
   }
+  if (profile.sourceType === 'TEST') {
+    blockers.push('This is a test record, kept only to exercise the workflow. A real specification must replace it.');
+  }
   const missing = missingSpecifications(profile);
   if (missing.length > 0) blockers.push(`Specification incomplete: ${missing.join(', ')}.`);
   if (deriveVerificationState(profile) !== 'VERIFIED') {
@@ -118,7 +121,7 @@ export function orderGradeBlockers(profile: CatalogueProfile): string[] {
 }
 
 export function isOrderGrade(profile: CatalogueProfile): boolean {
-  return deriveVerificationState(profile) === 'VERIFIED';
+  return orderGradeBlockers(profile).length === 0;
 }
 
 export function isSelectable(profile: CatalogueProfile): boolean {

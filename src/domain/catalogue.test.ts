@@ -36,7 +36,7 @@ function complete(overrides: Partial<CatalogueProfile> = {}): CatalogueProfile {
     flashingGirthMm: 200,
     verificationState: 'PLACEHOLDER',
     priceBasis: 'ENTERED',
-    sourceType: 'TEST',
+    sourceType: 'REAL',
     sourceNote: 'Read from the printed installation manual.',
     sourceDocument: 'Example Roofing installation manual',
     sourceRevision: 'Rev 4',
@@ -90,6 +90,13 @@ describe('verification state is derived, never typed in', () => {
     const synthetic = complete({ sourceType: 'SYNTHETIC', priceBasis: 'SYNTHETIC', verifiedAt: NOW, verifiedBy: 'Mitchell' });
     expect(deriveVerificationState(synthetic)).toBe('PLACEHOLDER');
     expect(isOrderGrade({ ...synthetic, verificationState: 'VERIFIED' })).toBe(false);
+  });
+
+  it('verifies a test record but never lets it reach order grade', () => {
+    const record = verified({ sourceType: 'TEST' });
+    expect(deriveVerificationState(record)).toBe('VERIFIED');
+    expect(isOrderGrade(record)).toBe(false);
+    expect(orderGradeBlockers(record).join(' ')).toMatch(/test record/i);
   });
 
   it('is verified only when every value and every piece of evidence is present', () => {
