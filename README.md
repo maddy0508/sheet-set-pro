@@ -33,6 +33,17 @@ Inside the native shell the router switches to hash routes, because a packaged a
 rewrite a path back to `index.html`. The shell also pads itself for the notch and home bar with
 `safe-area-inset`.
 
+To compile the Android debug build:
+
+```bash
+npm run cap:sync
+cd android && ./gradlew assembleDebug    # app/build/outputs/apk/debug/app-debug.apk
+```
+
+It needs a JDK 21 and an Android SDK with platform 36; `android/local.properties` points Gradle at
+the SDK and is not committed. The debug APK builds cleanly (4.9 MB, `au.com.mitchellsmetalroofing.sheetsetpro`,
+label "Sheet Set Pro", `INTERNET` permission, web assets and service worker bundled).
+
 Status: the projects are generated, configured and synced, and both build modes are verified. The
 app has not been built, installed or run on an Android device, an iOS device or a simulator from this
 environment — neither an Android SDK nor Xcode is present here — so on-device behaviour is
