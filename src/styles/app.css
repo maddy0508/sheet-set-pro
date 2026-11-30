@@ -1439,6 +1439,44 @@ tr.row-clickable {
 }
 
 @media (max-width: 520px) {
+  /* A priced line has four columns; on a phone they became a horizontal scroll nobody noticed.
+     Each line is now its own block with labelled figures, so nothing sits off-screen. */
+  table.data.stack thead {
+    display: none;
+  }
+  table.data.stack,
+  table.data.stack tbody,
+  table.data.stack tr,
+  table.data.stack td {
+    display: block;
+    width: 100%;
+  }
+  table.data.stack tr {
+    padding: 10px 0;
+    border-bottom: 1px solid var(--line);
+  }
+  table.data.stack tr:last-child {
+    border-bottom: none;
+  }
+  table.data.stack td {
+    border: none;
+    padding: 2px 0;
+    text-align: left;
+  }
+  table.data.stack td.num {
+    display: inline-block;
+    width: auto;
+    margin-right: 16px;
+  }
+  table.data.stack td.num::before {
+    content: attr(data-label);
+    display: inline;
+    margin-right: 5px;
+    font-size: 10px;
+    letter-spacing: 0.09em;
+    text-transform: uppercase;
+    color: var(--text-faint);
+  }
   .grid-2,
   .grid-3 {
     grid-template-columns: minmax(0, 1fr);

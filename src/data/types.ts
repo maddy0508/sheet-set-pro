@@ -223,6 +223,8 @@ export type QuoteStatus = 'draft' | 'issued' | 'accepted' | 'declined';
 export type Quote = {
   id: Id;
   jobId: Id;
+  /** Estimate revision this quote was issued from; null on quotes issued before the link existed. */
+  estimateId: Id | null;
   number: string;
   revision: number;
   status: QuoteStatus;

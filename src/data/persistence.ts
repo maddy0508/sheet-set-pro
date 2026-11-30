@@ -403,6 +403,9 @@ export const TABLE_PLANS: { [K in CollectionKey]: TablePlan<K> } = {
     fromRow: (row) => ({
       id: text(row.id),
       jobId: text(row.job_id),
+      // Not a stored column: the estimate link is session state, and the store falls back to
+      // comparing priced lines when it is missing.
+      estimateId: null,
       number: text(row.number),
       revision: num(row.revision),
       status: text(row.status) as Quote['status'],

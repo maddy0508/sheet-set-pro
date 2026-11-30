@@ -127,6 +127,12 @@ describe('the commercial path from a bare roof to a paid invoice', () => {
     expect(quote.snapshot?.fingerprint).toBe(quote.fingerprint);
     expect(quote.totals.gstCents).toBeGreaterThan(0);
 
+    // A second tap on Issue quote must not put the same priced revision on the street twice.
+    const duplicate = run(() => actions().issueQuote(jobId, estimateId, null));
+    expect(duplicate.ok).toBe(false);
+    expect(duplicate.message).toMatch(/already issued as quote Q-/);
+    expect(result.current.state.quotes.filter((item) => item.jobId === jobId)).toHaveLength(1);
+
     // Invoice the quote, then take the money once.
     expect(run(() => actions().createInvoice(jobId, quote.id))).toEqual({ ok: true });
     const draftInvoice = result.current.state.invoices.find((item) => item.jobId === jobId)!;

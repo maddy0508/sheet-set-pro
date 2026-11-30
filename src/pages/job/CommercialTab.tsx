@@ -159,7 +159,7 @@ export function CommercialTab({ job, planes, computation, profile }: JobTabProps
             </div>
           ) : (
             <div className="table-wrap">
-              <table className="data">
+              <table className="data stack">
                 <thead>
                   <tr>
                     <th>Item</th>
@@ -175,11 +175,11 @@ export function CommercialTab({ job, planes, computation, profile }: JobTabProps
                         <span className="cell-strong">{line.description}</span>
                         {line.isPlaceholder && <span className="cell-sub">Unverified specification</span>}
                       </td>
-                      <td className="num">
+                      <td className="num" data-label="Qty">
                         {(line.qtyMicro / 1_000_000).toLocaleString('en-AU', { maximumFractionDigits: 2 })} {line.unit}
                       </td>
-                      <td className="num">{formatCents(line.unitPriceCents)}</td>
-                      <td className="num">{formatCents(allTotals.lineAmountsCents[index])}</td>
+                      <td className="num" data-label="Rate">{formatCents(line.unitPriceCents)}</td>
+                      <td className="num" data-label="Amount">{formatCents(allTotals.lineAmountsCents[index])}</td>
                     </tr>
                   ))}
                 </tbody>

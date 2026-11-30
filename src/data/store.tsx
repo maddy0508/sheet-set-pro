@@ -1064,7 +1064,8 @@ export function AppStoreProvider({ children }: { children: ReactNode }) {
 
       issueQuote: (jobId, estimateId, validUntil) => {
         const current = stateRef.current;
-        if (!current.estimates.some((e) => e.id === estimateId)) return { ok: false, message: 'Estimate not found.' };
+        const estimate = current.estimates.find((e) => e.id === estimateId);
+        if (!estimate) return { ok: false, message: 'Estimate not found.' };
         const job = current.jobs.find((j) => j.id === jobId);
         if (!job) return { ok: false, message: 'Job not found.' };
         // A quote is a commercial release of the geometry it was priced from.
@@ -1072,6 +1073,26 @@ export function AppStoreProvider({ children }: { children: ReactNode }) {
         const approvalBlocker = releaseBlocker(job, planes);
         if (approvalBlocker) return { ok: false, message: approvalBlocker };
         const geometryFingerprint = geometryApprovalFingerprint(planes);
+        // One revision, one quote. Without this a double tap on Issue quote produced two live
+        // documents with different numbers for the same priced revision.
+        // The same priced revision must not reach the customer twice. The estimate link covers the
+        // current session; identical lines against the same approved roof still catch a repeat
+        // after a reload, when the stored quote has no estimate link.
+        const sameOffer = (q: Quote) =>
+          q.jobId === jobId &&
+          q.status !== 'declined' &&
+          q.geometryFingerprint === geometryFingerprint &&
+          q.lines.length === estimate.lines.length &&
+          q.lines.every(
+            (line, index) =>
+              line.description === estimate.lines[index].description &&
+              line.qtyMicro === estimate.lines[index].qtyMicro &&
+              line.unitPriceCents === estimate.lines[index].unitPriceCents,
+          );
+        const alreadyQuoted = current.quotes.find((q) => q.estimateId === estimateId) ?? current.quotes.find(sameOffer);
+        if (alreadyQuoted) {
+          return { ok: false, message: `Revision ${estimate.revision} was already issued as quote ${alreadyQuoted.number}.` };
+        }
         const gst = decideGst(current.company);
         if (!gst.ok) return { ok: false, message: gst.message };
         const gstApplied = gst.applied;
@@ -1087,6 +1108,7 @@ export function AppStoreProvider({ children }: { children: ReactNode }) {
           const draft: Quote = {
             id: uid(),
             jobId,
+            estimateId,
             number: nextDocNumber('Q', prev.quotes),
             revision: prev.quotes.filter((q) => q.jobId === jobId).length + 1,
             status: 'issued',
