@@ -1,7 +1,17 @@
 import { useState } from 'react';
 import type { ComponentType } from 'react';
 import { Link, NavLink, Outlet, useLocation } from 'react-router-dom';
-import { IconCatalogue, IconCustomers, IconDashboard, IconJobs, IconMenu, IconPlus, IconSettings, LogoMark } from '@/ui/icons';
+import {
+  IconAlert,
+  IconCatalogue,
+  IconCustomers,
+  IconDashboard,
+  IconJobs,
+  IconMenu,
+  IconPlus,
+  IconSettings,
+  LogoMark,
+} from '@/ui/icons';
 import { useStore } from '@/data/store';
 import { useAuth } from '@/auth/AuthGate';
 
@@ -27,6 +37,7 @@ function crumbsFor(pathname: string, jobs: { id: string; jobNumber: string; titl
     customers: 'Customers',
     catalogue: 'Product catalogue',
     settings: 'Settings',
+    conflicts: 'Conflicts',
   };
   const crumbs: { label: string; to?: string }[] = [{ label: map[first] ?? first, to: parts.length > 1 ? `/${first}` : undefined }];
   if (parts.length > 1) {
@@ -42,12 +53,22 @@ type SyncChipProps = {
     lastSavedAt: string | null;
     offline: boolean;
     pending: number;
+    conflicts: number;
     savedCopyAt: string | null;
   };
 };
 
 function SyncChip({ sync }: SyncChipProps) {
   const pending = sync.pending;
+
+  if (sync.conflicts > 0) {
+    return (
+      <Link to="/conflicts" className="sync-chip sync-chip-error" title="A change was refused. Your work is kept on this device.">
+        <span className="sync-dot" />
+        {sync.conflicts} conflict{sync.conflicts === 1 ? '' : 's'}
+      </Link>
+    );
+  }
 
   if (sync.status === 'error') {
     return (
@@ -134,6 +155,20 @@ export function AppShell() {
             </NavLink>
           ))}
 
+          {sync.conflicts > 0 && (
+            <NavLink
+              to="/conflicts"
+              className={({ isActive }) => (isActive ? 'nav-link active' : 'nav-link')}
+              onClick={() => setMenuOpen(false)}
+            >
+              <IconAlert size={16} />
+              Conflicts
+              <span className="badge badge-danger" style={{ marginLeft: 'auto' }}>
+                {sync.conflicts}
+              </span>
+            </NavLink>
+          )}
+
           <div className="nav-section">Setup</div>
           {SETUP_NAV.map(({ to, label, icon: Icon }) => (
             <NavLink
@@ -207,6 +242,27 @@ export function AppShell() {
                 <button type="button" className="btn btn-secondary btn-sm" onClick={sync.retry}>
                   Try sending now
                 </button>
+              </div>
+            </div>
+          )}
+          {sync.conflicts > 0 && (
+            <div className="notice notice-warn sync-error" role="status">
+              <div style={{ display: 'flex', gap: 10, alignItems: 'flex-start' }}>
+                <IconAlert />
+                <div>
+                  <strong>
+                    {sync.conflicts} change{sync.conflicts === 1 ? '' : 's'} could not be saved
+                  </strong>
+                  <p>
+                    The database refused {sync.conflicts === 1 ? 'a change' : 'changes'} made on this device. Nothing has
+                    been overwritten: the work is kept until you decide what to do with it.
+                  </p>
+                </div>
+              </div>
+              <div className="sync-error-actions">
+                <Link to="/conflicts" className="btn btn-secondary btn-sm">
+                  Review conflicts
+                </Link>
               </div>
             </div>
           )}

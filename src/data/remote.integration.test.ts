@@ -19,7 +19,17 @@ import { captureInvoiceSnapshot } from '@/lib/document';
 import { buildRevision } from '@/domain/geometryRevision';
 import { specificationOf } from '@/domain/catalogue';
 import { divideOutline } from '@/domain/roofPlanes';
-import { claimWorkspace, fetchWorkspaceStatus, loadWorkspace, persistStateChange } from './remote';
+import {
+  buildSavePayload,
+  claimWorkspace,
+  fetchWorkspaceStatus,
+  loadWorkspace,
+  persistStateChange,
+  readJobServerState,
+  sendSavePayload,
+} from './remote';
+import { classifySaveFailure, withServerEvidence } from './saveFailure';
+import { nextRevisionNumber } from '@/domain/geometryRevision';
 
 /**
  * End-to-end persistence check over a real PostgREST + PostgreSQL stack, using the same
@@ -466,6 +476,70 @@ run('persistence over the real API', () => {
     expect((await loadWorkspace()).geometryRevisions.find((row) => row.id === revision.id)?.fingerprint).toBe(
       revision.fingerprint,
     );
+  });
+
+  it('refuses a second device’s revision with the same number, and reads the version it clashed with', async () => {
+    const before = await loadWorkspace();
+    const number = nextRevisionNumber(before.geometryRevisions, job.id);
+    const outline = [
+      { xMm: 0, yMm: 0 },
+      { xMm: 5000, yMm: 0 },
+      { xMm: 5000, yMm: 3000 },
+      { xMm: 0, yMm: 3000 },
+    ];
+    const build = (id: string) =>
+      buildRevision({
+        id,
+        jobId: job.id,
+        revision: number,
+        outline,
+        planes: divideOutline(outline, 'gable', { pitchMicrodeg: 22_500_000, fall: 'south' }),
+        provenance: {
+          kind: 'manual',
+          imageRef: null,
+          imageWidthPx: null,
+          imageHeightPx: null,
+          groundSampleMmPerPx: null,
+          crsEpsg: null,
+          georeferencing: 'none',
+          controlPointResidualRm: null,
+          aiModels: [],
+          capturedAt: null,
+          method: 'API integration fixture.',
+        },
+        operatorEdits: 1,
+        createdAt: stamp,
+      });
+
+    const firstDevice = build('d0d0d0d0-4444-4444-8444-000000000001');
+    await persistStateChange(before, { ...before, geometryRevisions: [...before.geometryRevisions, firstDevice] });
+
+    // A second device built its own revision offline and gave it the same number.
+    const afterFirst = await loadWorkspace();
+    const secondDevice = build('d0d0d0d0-4444-4444-8444-000000000002');
+    const payload = buildSavePayload(afterFirst, {
+      ...afterFirst,
+      geometryRevisions: [...afterFirst.geometryRevisions, secondDevice],
+    });
+    expect(payload).not.toBeNull();
+
+    const error = await sendSavePayload(payload!).catch((reason: unknown) => reason);
+    const failure = classifySaveFailure(error, payload!);
+    // The database's own code is what tells a clash from a lost connection.
+    expect(failure.kind).toBe('revision');
+    expect(failure.code).toBe('23505');
+    expect(failure.revisionNumbers).toEqual([number]);
+
+    const server = await readJobServerState(job.id);
+    const clash = server.revisions.find((revision) => revision.revision === number);
+    expect(clash?.id).toBe(firstDevice.id);
+    expect(server.revisions.some((revision) => revision.id === secondDevice.id)).toBe(false);
+    expect(server.jobStatus).toBe('measured');
+    // The server's row is not ours, so this is a genuine conflict, not a resubmission.
+    expect(withServerEvidence(failure, payload!, server).kind).toBe('revision');
+
+    const after = await loadWorkspace();
+    expect(after.geometryRevisions.filter((revision) => revision.revision === number)).toHaveLength(1);
   });
 
   it('rolls back the earlier tables when a later record in the same save is refused', async () => {

@@ -1,6 +1,10 @@
 import { DEFAULT_GUTTER_OVERHANG_MM } from '@/domain/overhang';
 import { createInitialState } from './seed';
 import type { AppState } from './types';
+import { classifySaveFailure, isNetworkFailure, isOnline } from './saveFailure';
+import type { ConflictKind, SaveFailure } from './saveFailure';
+
+export { isNetworkFailure, isOnline };
 
 /**
  * Offline-first plumbing: a device copy of the workspace, and a queue of writes
@@ -53,10 +57,6 @@ export function browserStore(): KeyValueStore | null {
   } catch {
     return null;
   }
-}
-
-export function isOnline(): boolean {
-  return typeof navigator === 'undefined' ? true : navigator.onLine !== false;
 }
 
 const parse = <T>(raw: string | null): T | null => {
@@ -254,45 +254,6 @@ export function removeQueued(store: KeyValueStore | null, id: string): QueuedSav
   );
 }
 
-const NETWORK_SIGNS = [
-  'failed to fetch',
-  'networkerror',
-  'network request failed',
-  'network error',
-  'load failed',
-  'fetch failed',
-  'err_internet_disconnected',
-  'err_network',
-  'err_name_not_resolved',
-  'etimedout',
-  'econnrefused',
-  'econnreset',
-  'timed out',
-  'timeout',
-  'upstream connect error',
-  'bad gateway',
-  'service unavailable',
-];
-
-/**
- * Tells a transport failure (retry later, keep the change) apart from a refusal
- * (the database rejected the write, so retrying it unchanged cannot help).
- */
-export function isNetworkFailure(error: unknown): boolean {
-  if (!error) return false;
-  if (!isOnline()) return true;
-  const message = (
-    typeof error === 'string'
-      ? error
-      : error instanceof Error
-        ? error.message
-        : typeof error === 'object'
-          ? [String((error as { message?: unknown }).message ?? ''), String((error as { details?: unknown }).details ?? '')].join(' ')
-          : ''
-  ).toLowerCase();
-  return NETWORK_SIGNS.some((sign) => message.includes(sign));
-}
-
 export function describeFailure(error: unknown): string {
   if (!error) return 'Unknown error.';
   if (typeof error === 'string') return error;
@@ -308,22 +269,38 @@ export function describeFailure(error: unknown): string {
 
 export type DrainOutcome = {
   sent: number;
+  /** Changes the database had already applied; the replay was idempotent. */
+  duplicates: number;
   remaining: QueuedSave[];
-  refusals: { label: string; reason: string }[];
+  conflicts: { label: string; kind: ConflictKind; reason: string }[];
   offline: boolean;
 };
 
 /**
- * Sends queued changes oldest first, stopping at the first transport failure so
- * order is preserved. A refused change is dropped and reported: it was rejected
- * by the database, so keeping it would block every change behind it.
+ * What to do with a refused change. `preserved` means the work is now held as a conflict;
+ * `applied` means the database already holds it and the acknowledgement was the only thing lost.
+ */
+export type ConflictDecision = 'preserved' | 'applied';
+
+export type ConflictHandler = (entry: QueuedSave, failure: SaveFailure) => ConflictDecision | Promise<ConflictDecision>;
+
+/**
+ * Sends queued changes oldest first, stopping at the first transport failure so order is
+ * preserved.
+ *
+ * A refused change is handed to `onConflict` before it leaves the queue: the handler keeps it,
+ * and only then is it removed, so a refusal can never delete the operator's work. If the handler
+ * itself fails the change stays in the queue and the drain stops, because a queue that dropped
+ * work it could not preserve would be worse than one that waits.
  */
 export async function drainOutbox(
   store: KeyValueStore | null,
   send: (payload: SavePayload) => Promise<void>,
+  onConflict: ConflictHandler,
 ): Promise<DrainOutcome> {
-  const refusals: { label: string; reason: string }[] = [];
+  const conflicts: DrainOutcome['conflicts'] = [];
   let sent = 0;
+  let duplicates = 0;
   let queue = readOutbox(store);
 
   while (queue.length > 0) {
@@ -333,13 +310,33 @@ export async function drainOutbox(
       sent += 1;
       queue = removeQueued(store, entry.id);
     } catch (error) {
-      if (isNetworkFailure(error)) {
-        return { sent, remaining: queue, refusals, offline: true };
+      const failure = classifySaveFailure(error, entry);
+      if (failure.kind === 'transient') {
+        return { sent, duplicates, remaining: queue, conflicts, offline: true };
       }
-      refusals.push({ label: entry.label, reason: describeFailure(error) });
+
+      let decision: ConflictDecision;
+      try {
+        decision = await onConflict(entry, failure);
+      } catch {
+        return { sent, duplicates, remaining: queue, conflicts, offline: false };
+      }
+
       queue = removeQueued(store, entry.id);
+      if (decision === 'applied') {
+        duplicates += 1;
+        sent += 1;
+        continue;
+      }
+      conflicts.push({
+        label: entry.label,
+        // classifySaveFailure never returns `duplicate`; withServerEvidence does, and it is only
+        // reached from a handler, which answers `applied` instead of falling through to here.
+        kind: failure.kind === 'duplicate' ? 'validation' : failure.kind,
+        reason: failure.message,
+      });
     }
   }
 
-  return { sent, remaining: queue, refusals, offline: false };
+  return { sent, duplicates, remaining: queue, conflicts, offline: false };
 }

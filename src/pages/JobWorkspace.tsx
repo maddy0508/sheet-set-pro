@@ -1,6 +1,7 @@
 import { lazy, Suspense, useMemo, useRef } from 'react';
 import { Link, useNavigate, useParams, useSearchParams } from 'react-router-dom';
 import { useStore } from '@/data/store';
+import { conflictsForJob } from '@/data/conflicts';
 import { describeActivityType, jobTimeline } from '@/domain/activity';
 import { computeJob } from '@/lib/jobCalc';
 import { jobCosting } from '@/lib/costing';
@@ -51,7 +52,7 @@ export function JobWorkspace() {
   const { jobId = '' } = useParams();
   const [params, setParams] = useSearchParams();
   const navigate = useNavigate();
-  const { state, actions } = useStore();
+  const { state, actions, conflicts } = useStore();
 
   const job = state.jobs.find((j) => j.id === jobId) ?? null;
   const planes = useMemo(() => state.planes.filter((p) => p.jobId === jobId), [state.planes, jobId]);
@@ -250,6 +251,21 @@ export function JobWorkspace() {
           ]}
         />
         <div style={{ padding: 18 }}>
+          {conflictsForJob(conflicts, job.id).length > 0 && (
+            <Notice tone="warn" icon={<IconAlert />}>
+              <div>
+                <strong>
+                  {conflictsForJob(conflicts, job.id).length} change
+                  {conflictsForJob(conflicts, job.id).length === 1 ? '' : 's'} for this job could not be saved
+                </strong>
+                <div className="small" style={{ marginTop: 4 }}>
+                  Your work is kept on this device, not overwritten.{' '}
+                  <Link to="/conflicts">Review the conflict</Link> to compare it with the database version and decide
+                  what to keep.
+                </div>
+              </div>
+            </Notice>
+          )}
           {activeTab === 'overview' && (
             <div className="grid grid-sidebar">
               <div className="grid" style={{ gap: 16 }}>

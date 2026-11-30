@@ -10,6 +10,7 @@ import { Jobs } from '@/pages/Jobs';
 import { JobWorkspace } from '@/pages/JobWorkspace';
 import { CataloguePage } from '@/pages/Catalogue';
 import { SettingsPage } from '@/pages/Settings';
+import { ConflictsPage } from '@/pages/Conflicts';
 
 /**
  * A packaged app has no server to rewrite a path back to index.html, so the native shell uses hash
@@ -31,6 +32,7 @@ export default function App() {
                 <Route path="jobs/:jobId" element={<JobWorkspace />} />
                 <Route path="catalogue" element={<CataloguePage />} />
                 <Route path="settings" element={<SettingsPage />} />
+                <Route path="conflicts" element={<ConflictsPage />} />
                 <Route
                   path="*"
                   element={

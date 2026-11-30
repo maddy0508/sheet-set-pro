@@ -172,6 +172,8 @@ describe('drainOutbox', () => {
     store = memoryStore();
   });
 
+  const keep = () => 'preserved' as const;
+
   it('sends everything and empties the queue', async () => {
     enqueue(store, payload('job-1'));
     enqueue(store, payload('job-2'));
@@ -179,10 +181,10 @@ describe('drainOutbox', () => {
 
     const outcome = await drainOutbox(store, async (entry) => {
       sent.push(String(entry.upserts.jobs[0].id));
-    });
+    }, keep);
 
     expect(sent).toEqual(['job-1', 'job-2']);
-    expect(outcome).toMatchObject({ sent: 2, offline: false, refusals: [] });
+    expect(outcome).toMatchObject({ sent: 2, offline: false, conflicts: [] });
     expect(outcome.remaining).toEqual([]);
     expect(readOutbox(store)).toEqual([]);
   });
@@ -194,7 +196,7 @@ describe('drainOutbox', () => {
 
     const outcome = await drainOutbox(store, async (entry) => {
       if (entry.upserts.jobs[0].id === 'job-2') throw new TypeError('Failed to fetch');
-    });
+    }, keep);
 
     expect(outcome.sent).toBe(1);
     expect(outcome.offline).toBe(true);
@@ -202,27 +204,103 @@ describe('drainOutbox', () => {
     expect(readOutbox(store).map((entry) => entry.upserts.jobs[0].id)).toEqual(['job-2', 'job-3']);
   });
 
-  it('drops a refused change, reports it, and continues', async () => {
+  it('never hands a transport failure to the conflict handler', async () => {
+    enqueue(store, payload('job-1'));
+    const seen: string[] = [];
+
+    const outcome = await drainOutbox(
+      store,
+      async () => {
+        throw new TypeError('Failed to fetch');
+      },
+      (entry) => {
+        seen.push(entry.id);
+        return 'preserved';
+      },
+    );
+
+    expect(seen).toEqual([]);
+    expect(outcome.conflicts).toEqual([]);
+    expect(readOutbox(store)).toHaveLength(1);
+  });
+
+  it('hands a refused change to the conflict handler, then continues with the next one', async () => {
     enqueue(store, payload('job-1'));
     enqueue(store, payload('job-2'));
+    const preserved: { id: string; kind: string }[] = [];
 
-    const outcome = await drainOutbox(store, async (entry) => {
-      if (entry.upserts.jobs[0].id === 'job-1') throw new Error('Saving the workspace (jobs): new row violates check constraint');
-    });
+    const outcome = await drainOutbox(
+      store,
+      async (entry) => {
+        if (entry.upserts.jobs[0].id === 'job-1') {
+          throw Object.assign(new Error('new row violates check constraint "jobs_status_check"'), { code: '23514' });
+        }
+      },
+      (entry, failure) => {
+        preserved.push({ id: String(entry.upserts.jobs[0].id), kind: failure.kind });
+        return 'preserved';
+      },
+    );
 
+    expect(preserved).toEqual([{ id: 'job-1', kind: 'validation' }]);
     expect(outcome.sent).toBe(1);
-    expect(outcome.offline).toBe(false);
-    expect(outcome.refusals).toHaveLength(1);
-    expect(outcome.refusals[0].reason).toContain('check constraint');
+    expect(outcome.conflicts).toEqual([{ label: 'jobs', kind: 'validation', reason: expect.stringContaining('check constraint') }]);
+    // The refused change left the queue only because it is now held as a conflict.
+    expect(readOutbox(store).map((entry) => entry.upserts.jobs[0].id)).toEqual([]);
     expect(outcome.remaining).toEqual([]);
+  });
+
+  it('drops a change the database has already applied without reporting a conflict', async () => {
+    enqueue(store, payload('job-1'));
+
+    const outcome = await drainOutbox(
+      store,
+      async () => {
+        throw Object.assign(new Error('duplicate key value'), { code: '23505' });
+      },
+      () => 'applied',
+    );
+
+    expect(outcome).toMatchObject({ sent: 1, duplicates: 1, conflicts: [] });
     expect(readOutbox(store)).toEqual([]);
+  });
+
+  it('keeps a refused change in the queue when it could not be preserved', async () => {
+    enqueue(store, payload('job-1'));
+
+    const outcome = await drainOutbox(
+      store,
+      async () => {
+        throw Object.assign(new Error('violates check constraint'), { code: '23514' });
+      },
+      () => {
+        throw new Error('storage is full');
+      },
+    );
+
+    expect(outcome.conflicts).toEqual([]);
+    expect(readOutbox(store).map((entry) => entry.upserts.jobs[0].id)).toEqual(['job-1']);
+  });
+
+  it('does not write anything twice when the queue is replayed again', async () => {
+    enqueue(store, payload('job-1'));
+    let writes = 0;
+    const send = async () => {
+      writes += 1;
+      throw Object.assign(new Error('violates check constraint'), { code: '23514' });
+    };
+
+    await drainOutbox(store, send, () => 'preserved');
+    await drainOutbox(store, send, () => 'preserved');
+
+    expect(writes).toBe(1);
   });
 
   it('does nothing with an empty queue', async () => {
     const outcome = await drainOutbox(store, async () => {
       throw new Error('should not be called');
-    });
-    expect(outcome).toMatchObject({ sent: 0, remaining: [], refusals: [], offline: false });
+    }, keep);
+    expect(outcome).toMatchObject({ sent: 0, remaining: [], conflicts: [], offline: false });
   });
 });
 

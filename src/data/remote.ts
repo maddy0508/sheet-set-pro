@@ -1,6 +1,7 @@
 import { describeError, requireSupabase } from '@/lib/supabase';
 import { COLLECTION_ORDER, TABLE_PLANS, companyFromRow, companyToRow, diffState } from './persistence';
 import type { SavePayload } from './offline';
+import type { ServerState, ServerRevision } from './conflicts';
 import type { AppState } from './types';
 
 type Row = Record<string, unknown>;
@@ -148,6 +149,29 @@ export function buildSavePayload(previous: AppState, next: AppState): SavePayloa
   };
 }
 
+/**
+ * A refused save, with the database's SQLSTATE kept.
+ *
+ * The message alone cannot tell a lost connection from a revision the server already holds; the
+ * classification that decides whether to retry, keep or drop a change needs the code.
+ */
+export class SaveRequestError extends Error {
+  readonly code: string | null;
+  readonly details: string | null;
+  readonly hint: string | null;
+  readonly tables: string[];
+
+  constructor(message: string, error: unknown, tables: string[]) {
+    super(message);
+    this.name = 'SaveRequestError';
+    const record = (error ?? {}) as { code?: unknown; details?: unknown; hint?: unknown };
+    this.code = typeof record.code === 'string' ? record.code : null;
+    this.details = typeof record.details === 'string' ? record.details : null;
+    this.hint = typeof record.hint === 'string' ? record.hint : null;
+    this.tables = tables;
+  }
+}
+
 export async function sendSavePayload(payload: SavePayload): Promise<void> {
   const client = requireSupabase();
   const { error } = await client.rpc('save_workspace', {
@@ -165,6 +189,55 @@ export async function sendSavePayload(payload: SavePayload): Promise<void> {
       ...Object.keys(payload.upserts),
       ...Object.keys(payload.deletes),
     ];
-    return fail(`Saving the workspace (${scope.join(', ')})`, error);
+    throw new SaveRequestError(`Saving the workspace (${scope.join(', ')}): ${describeError(error)}`, error, scope);
   }
+}
+
+/**
+ * What the database holds for one job's roof right now.
+ *
+ * Read when a refused change is kept, so the operator can compare the two versions even if the
+ * server's roof changes again afterwards: the snapshot travels with the conflict record.
+ */
+export async function readJobServerState(jobId: string): Promise<ServerState> {
+  const client = requireSupabase();
+
+  const job = await client
+    .from('jobs')
+    .select('id, status, operator_approved_revision_id')
+    .eq('id', jobId)
+    .maybeSingle();
+  if (job.error) return fail('Reading the job', job.error);
+
+  const revisions = await client
+    .from('roof_geometry_revisions')
+    .select('id, revision, state, fingerprint, metrics, created_at, accepted_at')
+    .eq('job_id', jobId)
+    .order('revision', { ascending: false })
+    .limit(20);
+  if (revisions.error) return fail('Reading the roof revisions', revisions.error);
+
+  const rows = (revisions.data ?? []) as Record<string, unknown>[];
+  const summary: ServerRevision[] = rows.map((row) => {
+    const metrics = (row.metrics ?? {}) as { planeCount?: unknown; slopeAreaMm2?: unknown };
+    return {
+      id: String(row.id),
+      revision: Number(row.revision),
+      state: String(row.state) as ServerRevision['state'],
+      fingerprint: String(row.fingerprint ?? ''),
+      planeCount: typeof metrics.planeCount === 'number' ? metrics.planeCount : null,
+      slopeAreaMm2: typeof metrics.slopeAreaMm2 === 'number' ? metrics.slopeAreaMm2 : null,
+      createdAt: String(row.created_at ?? ''),
+      acceptedAt: typeof row.accepted_at === 'string' ? row.accepted_at : null,
+    };
+  });
+
+  const jobRow = (job.data ?? {}) as Record<string, unknown>;
+  return {
+    readAt: new Date().toISOString(),
+    jobStatus: typeof jobRow.status === 'string' ? jobRow.status : null,
+    acceptedRevisionId:
+      typeof jobRow.operator_approved_revision_id === 'string' ? jobRow.operator_approved_revision_id : null,
+    revisions: summary,
+  };
 }

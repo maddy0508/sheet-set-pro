@@ -20,7 +20,8 @@ import type {
 } from './types';
 import { createInitialState } from './seed';
 import { isSupabaseConfigured } from '@/lib/supabase';
-import { buildSavePayload, loadWorkspace, sendSavePayload } from './remote';
+import { buildSavePayload, loadWorkspace, readJobServerState, sendSavePayload } from './remote';
+import { TABLE_PLANS } from './persistence';
 import {
   browserStore,
   describeFailure,
@@ -32,7 +33,20 @@ import {
   readCache,
   readOutbox,
   writeCache,
+  type ConflictDecision,
+  type QueuedSave,
 } from './offline';
+import {
+  attachServerState,
+  localProposalOf,
+  markReviewing,
+  readConflicts,
+  recordConflict,
+  resolveConflict,
+  unresolvedConflicts,
+  type QueuedConflict,
+} from './conflicts';
+import { withServerEvidence, type SaveFailure } from './saveFailure';
 import {
   CatalogueError,
   applyCatalogueEdit,
@@ -279,6 +293,14 @@ export type Actions = {
   ) => { ok: boolean; message?: string; revision?: GeometryRevision };
   acceptGeometryRevision: (revisionId: string) => { ok: boolean; message?: string };
   deleteGeometryDraft: (revisionId: string) => { ok: boolean; message?: string };
+  /** Re-reads the conflicts held on this device (another tab, or a reload, may have changed them). */
+  refreshConflicts: () => void;
+  /** Rebuilds a refused roof revision as a new draft on top of the current server version. */
+  reapplyConflict: (conflictId: string) => { ok: boolean; message?: string; revisionId?: string };
+  /** Throws the local proposal away, only after the operator has confirmed. */
+  discardConflict: (conflictId: string) => { ok: boolean; message?: string };
+  /** Keeps both versions and records that the operator is comparing them. */
+  reviewConflict: (conflictId: string, note?: string) => { ok: boolean; message?: string };
   /** Replaces the workspace with a verified backup. Refused or failed restores change nothing. */
   restoreWorkspace: (backup: WorkspaceBackup) => Promise<{ ok: boolean; message?: string }>;
   resetWorkspace: () => void;
@@ -344,6 +366,8 @@ export type SyncState = {
   offline: boolean;
   /** Changes accepted on this device that have not reached the database yet. */
   pending: number;
+  /** Refused changes held on this device, waiting for the operator to decide. */
+  conflicts: number;
   /** When the device copy was last written. */
   savedCopyAt: string | null;
 };
@@ -351,6 +375,8 @@ export type SyncState = {
 type StoreValue = {
   state: AppState;
   actions: Actions;
+  /** Unresolved and resolved conflicts held on this device, newest first. */
+  conflicts: QueuedConflict[];
   sync: SyncState & { retry: () => void; dismissError: () => void };
 };
 
@@ -389,6 +415,7 @@ function bootState(): Boot {
         lastSavedAt: null,
         offline: false,
         pending: 0,
+        conflicts: unresolvedConflicts(readConflicts(browserStore())).length,
         savedCopyAt: null,
       },
     };
@@ -397,6 +424,7 @@ function bootState(): Boot {
   const store = browserStore();
   const cached = readCache(store);
   const pending = readOutbox(store).length;
+  const conflicts = unresolvedConflicts(readConflicts(store)).length;
 
   return {
     state: cached ? normaliseState(cached.state) : emptyState(),
@@ -406,6 +434,7 @@ function bootState(): Boot {
       error: null,
       lastSavedAt: null,
       offline: !isOnline(),
+      conflicts,
       pending,
       savedCopyAt: cached?.savedAt ?? null,
     },
@@ -420,6 +449,10 @@ export function AppStoreProvider({ children }: { children: ReactNode }) {
   stateRef.current = state;
 
   const [sync, setSync] = useState<SyncState>(boot.sync);
+
+  // Conflicts are device-local work, not workspace records: they live beside the queue and are
+  // read before the first render, so a reload never hides a change that was refused.
+  const [conflicts, setConflicts] = useState<QueuedConflict[]>(() => readConflicts(browserStore()));
 
   const [reloadToken, setReloadToken] = useState(0);
   const loadingRef = useRef(sync.status === 'loading');
@@ -450,6 +483,46 @@ export function AppStoreProvider({ children }: { children: ReactNode }) {
     return () => window.removeEventListener('pagehide', keep);
   }, []);
 
+  const setConflictList = useCallback((next: QueuedConflict[]) => {
+    setConflicts(next);
+    setSync((current) => ({ ...current, conflicts: unresolvedConflicts(next).length }));
+  }, []);
+
+  const refreshConflicts = useCallback(() => {
+    setConflictList(readConflicts(deviceStore.current));
+  }, [setConflictList]);
+
+  /**
+   * Keeps a refused change, then reads what the server holds so both versions can be shown.
+   *
+   * The change is written down before the server is read: if the read fails, or the connection
+   * drops mid-way, the operator's work is already safe and only the comparison is missing.
+   */
+  const preserveConflict = useCallback(
+    async (entry: QueuedSave, failure: SaveFailure): Promise<ConflictDecision> => {
+      const store = deviceStore.current;
+      const record = recordConflict(store, entry, failure);
+      setConflictList(readConflicts(store));
+
+      if (!record.jobId) return 'preserved';
+      try {
+        const server = await readJobServerState(record.jobId);
+        const settled = withServerEvidence(failure, entry, server);
+        if (settled.kind === 'duplicate') {
+          // The database already held this exact change: the acknowledgement was all that was
+          // lost. Nothing to recover, so the record goes and the queue treats it as applied.
+          setConflictList(resolveConflict(store, record.id, 'discarded', { note: 'Already applied by the database.' }));
+          return 'applied';
+        }
+        setConflictList(attachServerState(store, record.id, server));
+      } catch {
+        // The conflict stands without the server's side of the story.
+      }
+      return 'preserved';
+    },
+    [setConflictList],
+  );
+
   /** Replays queued changes oldest first; stops at the first transport failure. */
   const drain = useCallback(async () => {
     const store = deviceStore.current;
@@ -459,16 +532,17 @@ export function AppStoreProvider({ children }: { children: ReactNode }) {
     draining.current = true;
     setSync((current) => ({ ...current, status: 'saving', error: null }));
     try {
-      const outcome = await drainOutbox(store, sendSavePayload);
+      const outcome = await drainOutbox(store, sendSavePayload, preserveConflict);
       const savedAt = writeCache(store, stateRef.current);
 
-      if (outcome.refusals.length > 0) {
-        const detail = outcome.refusals.map((refusal) => `${refusal.label}: ${refusal.reason}`).join(' ');
+      if (outcome.conflicts.length > 0) {
+        const detail = outcome.conflicts.map((conflict) => `${conflict.label}: ${conflict.reason}`).join(' ');
         setSync((current) => ({
           ...current,
           status: 'error',
-          error: `The database refused a queued change. ${detail}`,
+          error: `The database refused a queued change. Your work is kept on this device. ${detail}`,
           pending: outcome.remaining.length,
+          conflicts: unresolvedConflicts(readConflicts(store)).length,
           offline: outcome.offline,
           savedCopyAt: savedAt ?? current.savedCopyAt,
         }));
@@ -509,7 +583,7 @@ export function AppStoreProvider({ children }: { children: ReactNode }) {
     } finally {
       draining.current = false;
     }
-  }, []);
+  }, [preserveConflict]);
 
   useEffect(() => {
     if (!isSupabaseConfigured) return;
@@ -697,6 +771,10 @@ export function AppStoreProvider({ children }: { children: ReactNode }) {
       current: () => stateRef.current,
       mode: () => (isSupabaseConfigured ? 'remote' : 'local'),
       ready: () => !loadingRef.current,
+      pendingWork: () => ({
+        queued: readOutbox(deviceStore.current).length,
+        conflicts: unresolvedConflicts(readConflicts(deviceStore.current)).length,
+      }),
       apply: (state) => commit(() => state),
     }),
   );
@@ -1620,6 +1698,135 @@ export function AppStoreProvider({ children }: { children: ReactNode }) {
         return outcome;
       },
 
+      refreshConflicts,
+
+      /**
+       * Turns a refused roof revision into a new draft revision on top of the current one.
+       *
+       * The new revision is numbered after the latest revision the workspace holds, is built by
+       * the same deterministic builder as any other revision (so its areas, edge lengths and
+       * readiness are recalculated, not copied), and arrives as a DRAFT. Nothing is accepted,
+       * nothing is approved, and the server's revision is left exactly as it is: the operator
+       * compares the two and accepts one through the normal route.
+       */
+      reapplyConflict: (conflictId) => {
+        const store = deviceStore.current;
+        const conflict = readConflicts(store).find((candidate) => candidate.id === conflictId);
+        if (!conflict) return { ok: false, message: 'That conflict is no longer held on this device.' };
+        if (conflict.status === 'resolved') {
+          return { ok: false, message: 'That conflict has already been resolved.' };
+        }
+        if (localProposalOf(conflict.payload).kind !== 'geometry-revision') {
+          return {
+            ok: false,
+            message:
+              'This change is not a roof revision, so it cannot be reapplied automatically. Keep it for review, or discard it and make the change again.',
+          };
+        }
+
+        const row = conflict.payload.upserts.roof_geometry_revisions?.[0];
+        let outcome: { ok: boolean; message?: string; revisionId?: string } = { ok: false };
+        commit((prev) => {
+          let source: GeometryRevision;
+          try {
+            source = TABLE_PLANS.geometryRevisions.fromRow(row as Record<string, unknown>) as GeometryRevision;
+          } catch {
+            outcome = { ok: false, message: 'The preserved revision could not be read back.' };
+            return prev;
+          }
+          if (!prev.jobs.some((job) => job.id === source.jobId)) {
+            outcome = { ok: false, message: 'That job is no longer part of this workspace.' };
+            return prev;
+          }
+          try {
+            const revision = buildRevision({
+              id: uid(),
+              jobId: source.jobId,
+              revision: nextRevisionNumber(prev.geometryRevisions, source.jobId),
+              outline: source.outline,
+              planes: source.planes,
+              provenance: {
+                ...source.provenance,
+                method: `${source.provenance.method} Reapplied from an offline change refused on ${conflict.detectedAt.slice(0, 10)}.`.trim(),
+              },
+              aiProposal: source.aiProposal,
+              operatorEdits: source.operatorEdits,
+              createdAt: nowIso(),
+            });
+            outcome = { ok: true, revisionId: revision.id };
+            return {
+              ...prev,
+              geometryRevisions: [...prev.geometryRevisions, revision],
+              activity: withActivity(
+                prev,
+                'roof.geometry.drafted',
+                'job',
+                revision.jobId,
+                `Offline change reapplied as geometry revision ${revision.revision}; it needs accepting and approving as normal.`,
+              ),
+            };
+          } catch (error) {
+            outcome = {
+              ok: false,
+              message:
+                error instanceof Error
+                  ? `The preserved revision could not be rebuilt: ${error.message}`
+                  : 'The preserved revision could not be rebuilt.',
+            };
+            return prev;
+          }
+        });
+
+        if (outcome.ok) {
+          setConflictList(
+            resolveConflict(store, conflictId, 'reapplied', {
+              revisionId: outcome.revisionId,
+              note: 'Reapplied as a new draft revision.',
+            }),
+          );
+        }
+        return outcome;
+      },
+
+      discardConflict: (conflictId) => {
+        const store = deviceStore.current;
+        const conflict = readConflicts(store).find((candidate) => candidate.id === conflictId);
+        if (!conflict) return { ok: false, message: 'That conflict is no longer held on this device.' };
+        if (conflict.status === 'resolved') return { ok: false, message: 'That conflict has already been resolved.' };
+
+        setConflictList(
+          resolveConflict(store, conflictId, 'discarded', {
+            note: 'Discarded by the operator; the database version stands.',
+          }),
+        );
+        if (conflict.jobId && stateRef.current.jobs.some((job) => job.id === conflict.jobId)) {
+          commit((prev) =>
+            prev.jobs.some((job) => job.id === conflict.jobId)
+              ? {
+                  ...prev,
+                  activity: withActivity(
+                    prev,
+                    'sync.conflict.discarded',
+                    'job',
+                    conflict.jobId as string,
+                    `Offline change discarded after a conflict: ${conflict.reason}`,
+                  ),
+                }
+              : prev,
+          );
+        }
+        return { ok: true };
+      },
+
+      reviewConflict: (conflictId, note) => {
+        const store = deviceStore.current;
+        const conflict = readConflicts(store).find((candidate) => candidate.id === conflictId);
+        if (!conflict) return { ok: false, message: 'That conflict is no longer held on this device.' };
+        if (conflict.status === 'resolved') return { ok: false, message: 'That conflict has already been resolved.' };
+        setConflictList(markReviewing(store, conflictId, note));
+        return { ok: true };
+      },
+
       restoreWorkspace: (backup) =>
         // Success is reported only once the write has been confirmed; the same write path
         // as any other change, so a refused or failed restore is rolled back.
@@ -1757,8 +1964,8 @@ export function AppStoreProvider({ children }: { children: ReactNode }) {
   }, [commit]);
 
   const value = useMemo(
-    () => ({ state, actions, sync: { ...sync, retry, dismissError } }),
-    [state, actions, sync, retry, dismissError],
+    () => ({ state, actions, conflicts, sync: { ...sync, retry, dismissError } }),
+    [state, actions, conflicts, sync, retry, dismissError],
   );
   return <StoreContext.Provider value={value}>{children}</StoreContext.Provider>;
 }
