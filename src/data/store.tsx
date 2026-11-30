@@ -213,6 +213,8 @@ export function AppStoreProvider({ children }: { children: ReactNode }) {
   }));
 
   const [reloadToken, setReloadToken] = useState(0);
+  const loadingRef = useRef(sync.status === 'loading');
+  loadingRef.current = sync.status === 'loading';
   const writeSequence = useRef(0);
   const queue = useRef(
     createWriteQueue((before, after) => persistStateChange(before, after)),
@@ -298,6 +300,7 @@ export function AppStoreProvider({ children }: { children: ReactNode }) {
     createRestoreRunner({
       current: () => stateRef.current,
       mode: () => (isSupabaseConfigured ? 'remote' : 'local'),
+      ready: () => !loadingRef.current,
       apply: (state) => commit(() => state),
     }),
   );

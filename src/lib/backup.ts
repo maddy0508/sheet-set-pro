@@ -363,6 +363,12 @@ export function readBackup(text: string): BackupReadResult {
     };
   }
 
+  // The browser keeps only a workspace at its own version; anything else is discarded on the
+  // next load, which would undo the restore without saying so.
+  if (state.version !== 1) {
+    return { ok: false, problems: ['The backup holds a workspace this build cannot keep (state version).'] };
+  }
+
   const restored = state as unknown as AppState;
   problems.push(...checkRecordShape(restored), ...checkReferences(restored));
   if (problems.length > 0) return { ok: false, problems };
@@ -408,15 +414,16 @@ export function readBackup(text: string): BackupReadResult {
  */
 export function restoreBlocker(state: AppState, mode: 'local' | 'remote'): string | null {
   if (mode === 'local') return null;
-  // Catalogue profiles are configuration and the activity log is append-only; both are
-  // replaced by the backup's own copy. Everything else is history the database will not
-  // delete, so a restore over it cannot succeed.
-  const replaceable: CollectionKey[] = ['catalogue', 'activity'];
+  // Catalogue profiles are configuration and may be replaced. Everything else is history
+  // the database will not delete — including the activity log, whose delete trigger refuses
+  // every row — so a restore that replaced any of it would fail at the database. The log
+  // counts even though it holds no business records: a workspace where the operator has
+  // changed a setting already has an event, and that event cannot be removed.
   const held = COLLECTION_ORDER.filter(
-    (collection) => !replaceable.includes(collection) && state[collection].length > 0,
+    (collection) => collection !== 'catalogue' && state[collection].length > 0,
   );
   if (held.length === 0) return null;
-  return `This workspace already holds records (${held.join(', ')}). Restoring replaces the workspace, and the database keeps issued documents, payments and calculations permanently. Restore into an empty workspace instead.`;
+  return `This workspace already holds records (${held.join(', ')}). Restoring replaces the workspace, and the database keeps issued documents, payments, measurement evidence and the activity log permanently. Restore into an empty workspace instead.`;
 }
 
 /**
@@ -439,6 +446,9 @@ export function prepareRestore(current: AppState, backup: WorkspaceBackup, mode:
     subjectId: state.company.id,
     detail: `Restored from a backup written ${backup.exportedAt.slice(0, 10)}.`,
   };
+  // The log holds the newest 500 events, as it does everywhere else in the application
+  // (`withActivity`, and the 500-row read in `loadWorkspace`). A backup cannot hold more
+  // than that, so the only event this can displace is the oldest one it carries.
   return { ok: true, state: { ...state, activity: [event, ...state.activity].slice(0, 500) } };
 }
 

@@ -6,8 +6,14 @@ import { createRestoreRunner } from './restore';
 
 const AT = '2026-11-30T00:00:00.000Z';
 
+/** The state a shared workspace starts in: no records and no activity yet. */
 function empty(): AppState {
-  return { ...createInitialState(), company: { ...createInitialState().company, id: 'b1' } };
+  return {
+    ...createInitialState(),
+    company: { ...createInitialState().company, id: 'b1' },
+    catalogue: [],
+    activity: [],
+  };
 }
 
 function populated(): AppState {
@@ -43,7 +49,7 @@ describe('the restore runner', () => {
   it('does not report success until the write has been confirmed', async () => {
     const write = deferred<{ ok: true } | { ok: false; message: string }>();
     const apply = vi.fn(() => write.promise);
-    const restore = createRestoreRunner({ current: empty, mode: () => 'remote', apply });
+    const restore = createRestoreRunner({ current: empty, mode: () => 'remote', ready: () => true, apply });
 
     let outcome: unknown = 'pending';
     void restore(createBackup(populated(), AT)).then((result) => {
@@ -65,6 +71,7 @@ describe('the restore runner', () => {
     const restore = createRestoreRunner({
       current: empty,
       mode: () => 'remote',
+      ready: () => true,
       apply: async () => ({ ok: false, message: 'Saving the workspace (customers) was refused.' }),
     });
     await expect(restore(createBackup(populated(), AT))).resolves.toEqual({
@@ -75,7 +82,7 @@ describe('the restore runner', () => {
 
   it('does not write at all when the restore is refused', async () => {
     const apply = vi.fn(async () => ({ ok: true as const }));
-    const restore = createRestoreRunner({ current: populated, mode: () => 'remote', apply });
+    const restore = createRestoreRunner({ current: populated, mode: () => 'remote', ready: () => true, apply });
 
     const outcome = await restore(createBackup(populated(), AT));
     expect(outcome.ok).toBe(false);
@@ -85,7 +92,7 @@ describe('the restore runner', () => {
   it('refuses a second restore while the first is still being written', async () => {
     const write = deferred<{ ok: true }>();
     const apply = vi.fn(() => write.promise);
-    const restore = createRestoreRunner({ current: empty, mode: () => 'remote', apply });
+    const restore = createRestoreRunner({ current: empty, mode: () => 'remote', ready: () => true, apply });
 
     const first = restore(createBackup(populated(), AT));
     const second = await restore(createBackup(populated(), AT));
@@ -101,7 +108,7 @@ describe('the restore runner', () => {
 
   it('allows another restore once the first has finished', async () => {
     const apply = vi.fn(async () => ({ ok: true as const }));
-    const restore = createRestoreRunner({ current: empty, mode: () => 'local', apply });
+    const restore = createRestoreRunner({ current: empty, mode: () => 'local', ready: () => true, apply });
 
     await expect(restore(createBackup(populated(), AT))).resolves.toEqual({ ok: true });
     await expect(restore(createBackup(populated(), AT))).resolves.toEqual({ ok: true });
@@ -110,7 +117,7 @@ describe('the restore runner', () => {
 
   it('hands the write the restored workspace, with the restore recorded in its log', async () => {
     const apply = vi.fn(async () => ({ ok: true as const }));
-    const restore = createRestoreRunner({ current: empty, mode: () => 'local', apply });
+    const restore = createRestoreRunner({ current: empty, mode: () => 'local', ready: () => true, apply });
 
     await restore(createBackup(populated(), AT));
 
@@ -118,5 +125,16 @@ describe('the restore runner', () => {
     expect(written.customers.map((customer) => customer.id)).toEqual(['c1']);
     expect(written.company.id).toBe('b1');
     expect(written.activity[0].type).toBe('workspace.restored');
+  });
+
+  it('refuses while the workspace is still loading, so nothing is judged against an empty one', async () => {
+    const apply = vi.fn(async () => ({ ok: true as const }));
+    const restore = createRestoreRunner({ current: empty, mode: () => 'remote', ready: () => false, apply });
+
+    const outcome = await restore(createBackup(populated(), AT));
+    expect(outcome.ok).toBe(false);
+    if (outcome.ok) return;
+    expect(outcome.message).toMatch(/still loading/);
+    expect(apply).not.toHaveBeenCalled();
   });
 });

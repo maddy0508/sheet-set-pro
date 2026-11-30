@@ -8,6 +8,8 @@ export type RestoreDeps = {
   /** The workspace as it is now. */
   current: () => AppState;
   mode: () => 'local' | 'remote';
+  /** False while the workspace is still being read from the database. */
+  ready: () => boolean;
   /** Applies a workspace through the store's single write path. */
   apply: (state: AppState) => Promise<WriteOutcome>;
 };
@@ -27,6 +29,11 @@ export function createRestoreRunner(deps: RestoreDeps) {
   return async function restore(backup: WorkspaceBackup): Promise<RestoreOutcome> {
     if (inFlight) {
       return { ok: false, message: 'A restore is already running. Wait for it to finish before starting another.' };
+    }
+    // Before the workspace has loaded, "what this workspace holds" is unknown: the restore
+    // would be judged against an empty one and would write into the wrong business.
+    if (!deps.ready()) {
+      return { ok: false, message: 'The workspace is still loading. Wait for it to finish, then restore again.' };
     }
 
     const prepared = prepareRestore(deps.current(), backup, deps.mode());

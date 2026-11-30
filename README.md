@@ -126,10 +126,17 @@ record, which identify a roof and say what was approved rather than whether a fi
 the trip.
 
 Restoring replaces the workspace through the same single write path as any other change, so
-it is one transaction: if the write fails, the workspace is put back exactly as it was. In a
-shared workspace a restore is allowed only where there is nothing to lose, because the
-database keeps issued documents, payments and measurement evidence permanently. Restore into
-an empty workspace instead.
+it is one transaction: if the write fails, the workspace is put back exactly as it was, and the
+panel reports the failure rather than success.
+
+In a shared workspace a restore is allowed only where there is nothing to lose. The database
+keeps issued documents, payments, measurement evidence and the activity log permanently, so a
+restore that replaced any of them would be refused halfway through. Catalogue profiles are
+configuration and are replaced. A restore is refused while the workspace is still loading,
+because until it has loaded there is no way to know what it holds.
+
+The activity log holds the newest 500 events, as it does everywhere in the application, so a
+restore of a full log keeps the newest 500 — including the record of the restore itself.
 
 ## Not in scope
 

@@ -216,7 +216,12 @@ export function SettingsPage() {
           </Card>
 
           <Card title="Backup and restore" subtitle="A complete copy of this workspace, in one file">
-            <BackupPanel state={state} mode={sync.mode} onRestore={actions.restoreWorkspace} />
+            <BackupPanel
+              state={state}
+              mode={sync.mode}
+              loading={sync.status === 'loading'}
+              onRestore={actions.restoreWorkspace}
+            />
           </Card>
 
           <Card title="Reset workspace" subtitle="Irreversible">
@@ -245,10 +250,12 @@ export function SettingsPage() {
 function BackupPanel({
   state,
   mode,
+  loading,
   onRestore,
 }: {
   state: AppState;
   mode: 'local' | 'remote';
+  loading: boolean;
   onRestore: (backup: WorkspaceBackup) => Promise<{ ok: boolean; message?: string }>;
 }) {
   const [pending, setPending] = useState<WorkspaceBackup | null>(null);
@@ -277,7 +284,14 @@ function BackupPanel({
     setWarnings([]);
     setOutcome('');
     if (!file) return;
-    const result = readBackup(await file.text());
+    let text: string;
+    try {
+      text = await file.text();
+    } catch {
+      setProblems(['The file could not be read. It may have been moved or deleted since it was chosen.']);
+      return;
+    }
+    const result = readBackup(text);
     if (!result.ok) {
       setProblems(result.problems);
       return;
@@ -360,9 +374,9 @@ function BackupPanel({
                 type="button"
                 className="btn btn-primary btn-sm"
                 onClick={() => void restore()}
-                disabled={restoring}
+                disabled={restoring || loading}
               >
-                {restoring ? 'Restoring…' : 'Replace this workspace with the backup'}
+                {restoring ? 'Restoring…' : loading ? 'Waiting for the workspace to load…' : 'Replace this workspace with the backup'}
               </button>
               {restoring && (
                 <span className="small muted" style={{ marginLeft: 8 }}>

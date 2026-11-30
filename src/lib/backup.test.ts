@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { createInitialState } from '@/data/seed';
-import { COLLECTION_ORDER } from '@/data/persistence';
+import { COLLECTION_ORDER, diffState } from '@/data/persistence';
 import type { AppState } from '@/data/types';
 import {
   BACKUP_FORMAT,
@@ -506,6 +506,14 @@ describe('declared counts', () => {
     expect(result.problems.join(' ')).toMatch(/counts.jobs is 2 but the backup holds 1/);
   });
 
+  it('refuses a workspace version this build would discard on the next load', () => {
+    const backup = createBackup(commercial(), AT);
+    const result = readBackup(JSON.stringify({ ...backup, state: { ...backup.state, version: 2 } }));
+    expect(result.ok).toBe(false);
+    if (result.ok) return;
+    expect(result.problems.join(' ')).toMatch(/workspace this build cannot keep/);
+  });
+
   it('refuses a backup with no counts at all', () => {
     const backup = createBackup(commercial(), AT);
     const { counts: _dropped, ...withoutCounts } = backup;
@@ -539,10 +547,58 @@ describe('restoring a backup', () => {
   });
 
   it('allows a restore into an empty shared workspace', () => {
-    const empty: AppState = { ...createInitialState(), company: { ...createInitialState().company, id: 'b1' } };
+    // The state a shared workspace starts in: no records and no activity yet.
+    const empty: AppState = { ...createInitialState(), catalogue: [], activity: [] };
     expect(restoreBlocker(empty, 'remote')).toBeNull();
     const prepared = prepareRestore(empty, createBackup(workspace(), AT), 'remote');
     expect(prepared.ok).toBe(true);
+  });
+
+  it('allows a restore over catalogue profiles, which are configuration', () => {
+    const empty: AppState = { ...createInitialState(), activity: [] };
+    expect(empty.catalogue.length).toBeGreaterThan(0);
+    expect(restoreBlocker(empty, 'remote')).toBeNull();
+  });
+
+  it('refuses a shared-workspace restore once the activity log holds an event', () => {
+    // The database refuses every activity delete, so a restore that replaced the log would
+    // fail there. Changing one setting is enough to create such an event.
+    const empty: AppState = { ...createInitialState(), catalogue: [], activity: [{ ...createInitialState().activity[0] }] };
+    const blocker = restoreBlocker(empty, 'remote');
+    expect(blocker).toMatch(/activity/);
+    const prepared = prepareRestore(empty, createBackup(workspace(), AT), 'remote');
+    expect(prepared.ok).toBe(false);
+  });
+
+  it('never asks a shared workspace to delete an activity event', () => {
+    // What the database would be asked to do, for the only restore it permits.
+    const empty: AppState = { ...createInitialState(), catalogue: [], activity: [] };
+    const prepared = prepareRestore(empty, createBackup(workspace(), AT), 'remote');
+    expect(prepared.ok).toBe(true);
+    if (!prepared.ok) return;
+    const activityChange = diffState(empty, prepared.state, 'b1').find(
+      (change) => change.collection === 'activity',
+    );
+    expect(activityChange?.deletes ?? []).toEqual([]);
+  });
+
+  it('keeps the newest 500 activity events, as the application does everywhere', () => {
+    // Newest first, as the workspace holds its log: event-0 is the newest.
+    const full = Array.from({ length: 500 }, (_, index) => ({
+      ...createInitialState().activity[0],
+      id: `event-${index}`,
+      at: new Date(Date.UTC(2026, 0, 1, 0, 499 - index)).toISOString(),
+      detail: `Event ${index}.`,
+    }));
+    const source: AppState = { ...workspace(), activity: full };
+    const empty: AppState = { ...createInitialState(), catalogue: [], activity: [] };
+    const prepared = prepareRestore(empty, createBackup(source, AT), 'local');
+    expect(prepared.ok).toBe(true);
+    if (!prepared.ok) return;
+    expect(prepared.state.activity).toHaveLength(500);
+    expect(prepared.state.activity[0].type).toBe('workspace.restored');
+    expect(prepared.state.activity.some((event) => event.id === 'event-0')).toBe(true);
+    expect(prepared.state.activity.some((event) => event.id === 'event-499')).toBe(false);
   });
 
   it('changes nothing when the restore is refused', () => {
