@@ -15,6 +15,7 @@ import { LayoutTab } from './job/LayoutTab';
 import { MaterialsTab } from './job/MaterialsTab';
 import { CommercialTab } from './job/CommercialTab';
 import { BillingTab } from './job/BillingTab';
+import { JobDetailsCard } from './job/JobDetailsCard';
 
 const ModelTab = lazy(() => import('./job/ModelTab').then((module) => ({ default: module.ModelTab })));
 
@@ -270,29 +271,7 @@ export function JobWorkspace() {
               </div>
 
               <div className="grid" style={{ gap: 16 }}>
-                <Card title="Job details">
-                  <dl className="kv">
-                    <dt>Customer</dt>
-                    <dd>{customer?.name ?? '—'}</dd>
-                    <dt>Job number</dt>
-                    <dd className="mono">{job.jobNumber}</dd>
-                    <dt>Site</dt>
-                    <dd>{job.siteAddress || <span className="faint">Not recorded</span>}</dd>
-                    <dt>Coordinate system</dt>
-                    <dd>{job.crsEpsg ? `EPSG:${job.crsEpsg}` : <span className="faint">Not set</span>}</dd>
-                    <dt>Product</dt>
-                    <dd>
-                      {profile?.name ?? <span className="faint">None</span>}
-                      {profile && profile.verificationState !== 'VERIFIED' && (
-                        <div style={{ marginTop: 4 }}>
-                          <Badge tone="warn">Not verified</Badge>
-                        </div>
-                      )}
-                    </dd>
-                    <dt>Evidence</dt>
-                    <dd>{evidence.length} record{evidence.length === 1 ? '' : 's'}</dd>
-                  </dl>
-                </Card>
+                <JobDetailsCard job={job} customer={customer} profile={profile} evidenceCount={evidence.length} />
 
                 <Card title="Operator approval" subtitle="Required before any order-grade release">
                   {computation.approval.state === 'CURRENT' ? (

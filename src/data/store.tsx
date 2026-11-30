@@ -77,6 +77,7 @@ import type { EvidenceKind, FlashingKind, MeasurementGrade, SourceType } from '@
 import type { Flashing } from './types';
 import { normaliseTimestamp } from '@/lib/time';
 import { DEFAULT_GUTTER_OVERHANG_MM } from '@/domain/overhang';
+import { normaliseColour, normaliseRequiredBy } from '@/domain/jobDetails';
 import type { WorkspaceBackup } from '@/lib/backup';
 import { createRestoreRunner } from '@/lib/restore';
 import { createOptimisticCommit, createWriteQueue } from './writeQueue';
@@ -732,6 +733,9 @@ export function AppStoreProvider({ children }: { children: ReactNode }) {
           profileId: input.profileId ?? existing?.profileId ?? defaultProfileId(stateRef.current),
           gutterOverhangMm:
             input.gutterOverhangMm ?? existing?.gutterOverhangMm ?? DEFAULT_GUTTER_OVERHANG_MM,
+          colour: input.colour === undefined ? (existing?.colour ?? null) : normaliseColour(input.colour),
+          requiredBy:
+            input.requiredBy === undefined ? (existing?.requiredBy ?? null) : normaliseRequiredBy(input.requiredBy),
           crsEpsg: input.crsEpsg ?? existing?.crsEpsg ?? null,
           operatorApproved: input.operatorApproved ?? existing?.operatorApproved ?? false,
           operatorApprovedAt: input.operatorApprovedAt ?? existing?.operatorApprovedAt ?? null,
@@ -1554,6 +1558,8 @@ export function AppStoreProvider({ children }: { children: ReactNode }) {
                 sourceType: 'SYNTHETIC',
                 profileId: defaultProfileId(prev),
                 gutterOverhangMm: DEFAULT_GUTTER_OVERHANG_MM,
+                colour: 'Monument (SYNTHETIC)',
+                requiredBy: null,
                 crsEpsg: 7855,
                 operatorApproved: false,
                 operatorApprovedAt: null,

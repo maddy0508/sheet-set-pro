@@ -67,6 +67,10 @@ export type Job = {
    * override it where an edge differs.
    */
   gutterOverhangMm: number;
+  /** Roof colour the customer chose. Null until recorded: a colour is never assumed. */
+  colour: string | null;
+  /** Calendar date (YYYY-MM-DD) the material is wanted on site. Null until recorded. */
+  requiredBy: string | null;
   createdAt: string;
   updatedAt: string;
 };

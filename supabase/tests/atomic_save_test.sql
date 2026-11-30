@@ -55,6 +55,8 @@ begin
         "source_type": "TEST",
         "profile_id": null, "crs_epsg": null, "operator_approved": false,
         "gutter_overhang_mm": 75,
+        "colour": "Monument",
+        "required_by": "2026-12-05",
         "created_at": "2026-11-27T00:00:00.000Z",
         "updated_at": "2026-11-27T00:00:00.000Z"
       }],
@@ -108,6 +110,39 @@ select tests.expect_count(
   $q$select 1 from public.jobs
       where id = 'd0000000-0000-4000-8000-000000000001'
         and gutter_overhang_mm = 75$q$,
+  1
+);
+
+select tests.expect_count(
+  'a job keeps the colour and the date it was told',
+  $q$select 1 from public.jobs
+      where id = 'd0000000-0000-4000-8000-000000000001'
+        and colour = 'Monument' and required_by = date '2026-12-05'$q$,
+  1
+);
+
+select tests.expect_error(
+  'a colour longer than the column allows is refused, not truncated',
+  $q$update public.jobs
+        set colour = repeat('x', 61)
+      where id = 'd0000000-0000-4000-8000-000000000001'$q$,
+  'violates check constraint'
+);
+
+insert into public.jobs (id, business_id, customer_id, job_number, title, source_type)
+values (
+  'd0000000-0000-4000-8000-000000000099',
+  '00000000-0000-4000-8000-000000000001',
+  'c0000000-0000-4000-8000-000000000001',
+  'J-3099', 'Job with nothing recorded', 'TEST'
+)
+on conflict (id) do nothing;
+
+select tests.expect_count(
+  'a job with no colour or date stores NULL rather than a guess',
+  $q$select 1 from public.jobs
+      where id = 'd0000000-0000-4000-8000-000000000099'
+        and colour is null and required_by is null$q$,
   1
 );
 

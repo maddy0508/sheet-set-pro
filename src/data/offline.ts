@@ -87,6 +87,9 @@ export function normaliseState(saved: AppState): AppState {
   merged.jobs = merged.jobs.map((job) => ({
     ...job,
     gutterOverhangMm: job.gutterOverhangMm ?? DEFAULT_GUTTER_OVERHANG_MM,
+    // Absent means the operator has not recorded it, which is a real state — never a default.
+    colour: job.colour ?? null,
+    requiredBy: job.requiredBy ?? null,
   }));
   merged.planes = merged.planes.map((plane) => ({ ...plane, eaveOverhangMm: plane.eaveOverhangMm ?? null }));
 

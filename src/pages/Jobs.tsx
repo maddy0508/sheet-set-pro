@@ -2,6 +2,13 @@ import { useEffect, useMemo, useState } from 'react';
 import { useNavigate, useSearchParams } from 'react-router-dom';
 import { useStore } from '@/data/store';
 import { isOrderGrade } from '@/domain/catalogue';
+import {
+  COLOUR_MAX_LENGTH,
+  colourIssue,
+  normaliseColour,
+  normaliseRequiredBy,
+  requiredByIssue,
+} from '@/domain/jobDetails';
 import { selectableProfiles } from './catalogue/catalogueView';
 import type { JobStatus } from '@/data/types';
 import { formatAreaM2 } from '@/domain/units';
@@ -39,6 +46,8 @@ export function Jobs() {
     sourceType: 'REAL' as 'REAL' | 'SYNTHETIC' | 'TEST',
     crsEpsg: '7855',
     gutterOverhang: '50',
+    colour: '',
+    requiredBy: '',
   });
   const [error, setError] = useState('');
 
@@ -77,6 +86,10 @@ export function Jobs() {
   const createJob = () => {
     if (!draft.title.trim()) return setError('A job title is required.');
     if (!draft.customerId) return setError('Select a customer.');
+    const colourProblem = colourIssue(draft.colour);
+    if (colourProblem) return setError(colourProblem);
+    const dateProblem = requiredByIssue(draft.requiredBy);
+    if (dateProblem) return setError(dateProblem);
     const job = actions.saveJob({
       customerId: draft.customerId,
       title: draft.title,
@@ -86,11 +99,13 @@ export function Jobs() {
       sourceType: draft.sourceType,
       crsEpsg: draft.crsEpsg ? Number(draft.crsEpsg) : null,
       gutterOverhangMm: Number.isFinite(Number(draft.gutterOverhang)) ? Math.max(0, Math.round(Number(draft.gutterOverhang))) : 50,
+      colour: normaliseColour(draft.colour),
+      requiredBy: normaliseRequiredBy(draft.requiredBy),
       status: 'draft',
     });
     setCreating(false);
     setError('');
-    setDraft({ customerId: '', title: '', siteAddress: '', notes: '', profileId: '', sourceType: 'REAL', crsEpsg: '7855', gutterOverhang: '50' });
+    setDraft({ customerId: '', title: '', siteAddress: '', notes: '', profileId: '', sourceType: 'REAL', crsEpsg: '7855', gutterOverhang: '50', colour: '', requiredBy: '' });
     navigate(`/jobs/${job.id}`);
   };
 
@@ -297,6 +312,23 @@ export function Jobs() {
                 onChange={(e) => setDraft({ ...draft, gutterOverhang: e.target.value })}
               />
             </Field>
+            <div className="form-row">
+              <Field label="Roof colour" hint="As the customer chose it. Left blank until they do.">
+                <TextInput
+                  value={draft.colour}
+                  onChange={(e) => setDraft({ ...draft, colour: e.target.value })}
+                  placeholder="e.g. Monument"
+                  maxLength={COLOUR_MAX_LENGTH}
+                />
+              </Field>
+              <Field label="Required by" hint="Date the material is wanted on site.">
+                <TextInput
+                  type="date"
+                  value={draft.requiredBy}
+                  onChange={(e) => setDraft({ ...draft, requiredBy: e.target.value })}
+                />
+              </Field>
+            </div>
             <Field label="Record type" hint="Synthetic and test jobs are excluded from real reporting.">
               <SelectInput
                 value={draft.sourceType}
