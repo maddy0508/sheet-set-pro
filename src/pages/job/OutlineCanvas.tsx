@@ -30,6 +30,11 @@ const PLANE_FILL = ['#dbeafe', '#dcfce7', '#fef3c7', '#fde68a', '#e9d5ff', '#fee
 const EDGE_COLOUR: Record<string, string> = { ...ROOF_EDGE_CSS, box_gutter: '#8b5cf6' };
 
 type Props = {
+  /**
+   * Imagery to draw under the plan, in the plan's own millimetres. A captured aerial raster is
+   * exactly this: a picture whose scale is known, so it belongs in the same frame as the outline.
+   */
+  background?: { url: string; widthMm: number; heightMm: number } | null;
   outline: OutlinePoint[];
   planes: PlaneDraft[];
   features: PlaneFeature[];
@@ -48,6 +53,7 @@ type Props = {
 };
 
 export function OutlineCanvas({
+  background = null,
   outline,
   planes,
   features,
@@ -81,7 +87,18 @@ export function OutlineCanvas({
     return () => observer.disconnect();
   }, []);
 
-  const base = useMemo(() => fitPlot(outline.length >= 3 ? outline : (proposal?.outline ?? []), size, 48), [outline, proposal, size]);
+  const base = useMemo(() => {
+    if (background) {
+      const frame: OutlinePoint[] = [
+        { xMm: 0, yMm: 0 },
+        { xMm: background.widthMm, yMm: 0 },
+        { xMm: background.widthMm, yMm: background.heightMm },
+        { xMm: 0, yMm: background.heightMm },
+      ];
+      return fitPlot(outline.length >= 3 ? outline : frame, size, 24);
+    }
+    return fitPlot(outline.length >= 3 ? outline : (proposal?.outline ?? []), size, 48);
+  }, [background, outline, proposal, size]);
   const plot: PlotTransform = useMemo(
     () => ({
       scale: base.scale * zoom,
@@ -200,7 +217,19 @@ export function OutlineCanvas({
           </marker>
         </defs>
 
-        <Grid plot={plot} size={size} gridMm={gridMm} />
+        {background ? (
+          <image
+            href={background.url}
+            x={plot.offsetX}
+            y={plot.offsetY}
+            width={background.widthMm * plot.scale}
+            height={background.heightMm * plot.scale}
+            preserveAspectRatio="none"
+            data-testid="plan-background"
+          />
+        ) : (
+          <Grid plot={plot} size={size} gridMm={gridMm} />
+        )}
 
         {showProposal && proposal ? (
           <g data-testid="ai-proposal">

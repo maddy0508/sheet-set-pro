@@ -292,9 +292,33 @@ rounding, not in the method, and it is reported rather than hidden.
 
 ## Aerial capture and AI analysis
 
-The job workspace has an **Aerial & AI** tab: load an aerial image (a file, or an imagery
-export URL), let the local AI service propose candidate buildings and roofs, choose the right
-one, state the image resolution, and read the plan area and perimeter.
+The job workspace has an **Aerial & AI** tab with two ways in.
+
+**The map.** Search a street address, fly to the property on MapTiler satellite imagery, frame
+it, then **capture the view**. The capture is a frozen raster whose scale is known, and the roof
+is traced on that — by hand, or from the detector's proposal — before it is sent to the roof
+editor. A live map is never measured from: it can be zoomed or panned a pixel at a time, so a
+polygon drawn on it would have no stable size. North-up is enforced (rotation and pitch are
+disabled), because the scale calculation assumes the pixel grid is the ground grid turned square.
+
+Configuration: `VITE_MAPTILER_API_KEY` in `.env.local` (and in the hosting build settings for a
+deployed build). Use a MapTiler Cloud **public browser key**, restricted by origin in the
+MapTiler dashboard, with the *Satellite* tiles and *Geocoding* APIs enabled. The key is compiled
+into the page — that is what a browser key is for — so a MapTiler **service token** must never be
+used here: it bypasses those restrictions. With no key the tab says so and the image path below
+still works.
+
+Where the numbers come from: the ground sample distance of a capture is derived from the Web
+Mercator tile scheme — `40075016.686 m · cos(latitude) / (512 · 2^zoom)` per CSS pixel, divided by
+the device pixel ratio — and recorded with the geometry, together with the provider, the zoom,
+the centre, the capture size and the capture time. The map is capped at the provider's native
+maximum zoom so the raster is never upsampled into pixels finer than the imagery behind them.
+A capture is **estimate grade**: the imagery is not a survey, and an on-site measurement is still
+what makes a job order grade. `src/domain/mapCapture.ts` holds this, with tests.
+
+**An image you already have.** Load a file, or an imagery export URL, let the local AI service
+propose candidate buildings and roofs, choose the right one, state the image resolution, and
+read the plan area and perimeter.
 
 - The service is optional. `VITE_AI_SERVICE_URL` points at a local service; when that service
   or one of its models is missing, the tab says which model is missing and manual capture

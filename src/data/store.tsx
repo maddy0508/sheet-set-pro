@@ -98,10 +98,23 @@ const nowIso = () => new Date().toISOString();
  */
 export type StagedAerialOutline = {
   jobId: string;
-  analysis: AnalysisResult;
-  candidateId: string;
+  /** Null when the operator traced the outline by hand instead of taking a detector proposal. */
+  analysis: AnalysisResult | null;
+  candidateId: string | null;
   transform: AffineTransform;
   imageRef: string | null;
+  /** An outline traced on a captured raster, already in plan millimetres. */
+  manualOutlineMm?: OutlinePoint[] | null;
+  /** Where the imagery came from, when it was a map capture rather than an uploaded file. */
+  capture?: {
+    provider: string;
+    capturedAt: string;
+    widthPx: number;
+    heightPx: number;
+    groundSampleMmPerPx: number;
+    reference: string;
+    lines: string[];
+  } | null;
 };
 
 function load(): AppState {

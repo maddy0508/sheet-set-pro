@@ -116,6 +116,35 @@ export function OutlineTab({ job, planes }: JobTabProps) {
     }
     const staged = actions.takeStagedAerialOutline(job.id);
     if (!staged) return;
+    if (staged.manualOutlineMm && staged.manualOutlineMm.length >= 3) {
+      const capture = staged.capture ?? null;
+      setWorking({
+        outline: staged.manualOutlineMm,
+        planes: [],
+        aiProposal: null,
+        provenance: {
+          kind: 'aerial',
+          imageRef: capture?.reference ?? staged.imageRef,
+          imageWidthPx: capture?.widthPx ?? null,
+          imageHeightPx: capture?.heightPx ?? null,
+          groundSampleMmPerPx: capture?.groundSampleMmPerPx ?? null,
+          crsEpsg: null,
+          georeferencing: 'declared_gsd',
+          controlPointResidualRm: null,
+          aiModels: [],
+          capturedAt: capture?.capturedAt ?? null,
+          method: [
+            'Outline traced by the operator on the captured view.',
+            ...(capture?.lines ?? []),
+          ].join(' '),
+        },
+        overrides: [],
+        edits: 0,
+      });
+      setMode('edit');
+      return;
+    }
+    if (!staged.analysis || !staged.candidateId) return;
     const proposal = proposeGeometry({
       analysis: staged.analysis,
       candidateId: staged.candidateId,

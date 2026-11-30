@@ -19,8 +19,11 @@ import {
   transformFromDeclaredGsd,
   type PixelPoint,
 } from '@/domain/geo';
+import type { MapCapture } from '@/domain/mapCapture';
 import { formatAreaM2, formatMm } from '@/domain/units';
 import { Badge, Card, Field, Notice, TextInput } from '@/ui';
+import { AerialMap } from './AerialMap';
+import { AerialWorkspace } from './AerialWorkspace';
 import type { Job } from '@/data/types';
 
 type LoadedImage = { file: File; url: string; width: number; height: number };
@@ -51,6 +54,8 @@ export function AerialTab({ job }: { job: Job }) {
   const [northUp, setNorthUp] = useState(false);
   const [recorded, setRecorded] = useState<string | null>(null);
   const [imageUrl, setImageUrl] = useState('');
+  const [source, setSource] = useState<'map' | 'image'>('map');
+  const [capture, setCapture] = useState<MapCapture | null>(null);
   const objectUrl = useRef<string | null>(null);
 
   useEffect(() => {
@@ -209,10 +214,54 @@ export function AerialTab({ job }: { job: Job }) {
   return (
     <div className="grid" style={{ gap: 16 }}>
       <Card
-        title="Aerial capture"
-        subtitle="Load an aerial image, let the local AI propose roofs, choose the right one, then measure it"
+        title="Aerial imagery"
+        subtitle="Find the property on MapTiler satellite imagery and capture the view, or load an image you already have"
         action={<Badge tone={aiReady ? 'ok' : 'warn'}>{aiReady ? 'AI service ready' : 'AI service unavailable'}</Badge>}
       >
+        <div style={{ display: 'flex', gap: 8, marginBottom: 12, flexWrap: 'wrap' }} role="tablist" aria-label="Imagery source">
+          <button
+            type="button"
+            role="tab"
+            aria-selected={source === 'map'}
+            className={`btn btn-sm ${source === 'map' ? 'btn-primary' : 'btn-secondary'}`}
+            onClick={() => setSource('map')}
+            data-testid="aerial-source-map"
+          >
+            Map (MapTiler)
+          </button>
+          <button
+            type="button"
+            role="tab"
+            aria-selected={source === 'image'}
+            className={`btn btn-sm ${source === 'image' ? 'btn-primary' : 'btn-secondary'}`}
+            onClick={() => setSource('image')}
+            data-testid="aerial-source-image"
+          >
+            Image file or URL
+          </button>
+        </div>
+
+        <div className="small" style={{ marginBottom: 12 }} data-testid="ai-status">
+          <span className="faint">AI service: </span>
+          {!serviceUrl
+            ? 'not configured. Set VITE_AI_SERVICE_URL to the address of the local AI service.'
+            : healthError
+              ? healthError
+              : health
+                ? describeHealth(health)
+                : checking
+                  ? 'checking…'
+                  : 'not checked yet.'}
+          {serviceUrl && (
+            <button type="button" className="btn btn-secondary btn-sm" style={{ marginLeft: 8 }} onClick={() => void checkService()} disabled={checking}>
+              Check again
+            </button>
+          )}
+        </div>
+
+        {source === 'map' ? (
+          <AerialMap onCapture={setCapture} />
+        ) : (
         <div style={{ display: 'grid', gap: 16, gridTemplateColumns: 'minmax(0, 1.4fr) minmax(0, 1fr)' }}>
           <div>
             <Field label="Aerial image" hint="A file from a permitted imagery source, or a site photograph for reference">
@@ -272,26 +321,6 @@ export function AerialTab({ job }: { job: Job }) {
           </div>
 
           <div className="grid" style={{ gap: 12 }}>
-            <div>
-              <div className="small faint">AI service</div>
-              <div className="small" data-testid="ai-status">
-                {!serviceUrl
-                  ? 'Not configured. Set VITE_AI_SERVICE_URL to the address of the local AI service.'
-                  : healthError
-                    ? healthError
-                    : health
-                      ? describeHealth(health)
-                      : checking
-                        ? 'Checking…'
-                        : 'Not checked yet.'}
-              </div>
-              {serviceUrl && (
-                <button type="button" className="btn btn-secondary btn-sm" onClick={() => void checkService()} disabled={checking}>
-                  Check again
-                </button>
-              )}
-            </div>
-
             <button
               type="button"
               className="btn btn-primary"
@@ -341,8 +370,20 @@ export function AerialTab({ job }: { job: Job }) {
             )}
           </div>
         </div>
+        )}
       </Card>
 
+      {capture && (
+        <AerialWorkspace
+          job={job}
+          capture={capture}
+          health={health}
+          serviceUrl={serviceUrl}
+          onDiscard={() => setCapture(null)}
+        />
+      )}
+
+      {source === 'image' && (
       <Card
         title="Calibration and measurement"
         subtitle="Plan area and perimeter, from a resolution you state — not from how large the roof looks"
@@ -442,6 +483,7 @@ export function AerialTab({ job }: { job: Job }) {
           </div>
         </div>
       </Card>
+      )}
     </div>
   );
 }
