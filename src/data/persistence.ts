@@ -6,6 +6,8 @@ import type {
   AppState,
   CalcSnapshot,
   CatalogueProfile,
+  CatalogueRevision,
+  CatalogueSpecification,
   Customer,
   DocLine,
   DocumentSnapshot,
@@ -47,6 +49,7 @@ export type Entities = {
   allocations: Allocation;
   snapshots: CalcSnapshot;
   geometryRevisions: GeometryRevision;
+  catalogueRevisions: CatalogueRevision;
   activity: ActivityEvent;
 };
 
@@ -276,7 +279,13 @@ export const TABLE_PLANS: { [K in CollectionKey]: TablePlan<K> } = {
       flashing_girth_mm: entity.flashingGirthMm,
       verification_state: entity.verificationState,
       price_basis: entity.priceBasis,
+      source_type: entity.sourceType,
       source_note: entity.sourceNote,
+      source_document: entity.sourceDocument,
+      source_revision: entity.sourceRevision,
+      verified_at: entity.verifiedAt,
+      verified_by: entity.verifiedBy,
+      archived_at: entity.archivedAt,
       revision: entity.revision,
       effective_from: entity.effectiveFrom,
     }),
@@ -297,9 +306,37 @@ export const TABLE_PLANS: { [K in CollectionKey]: TablePlan<K> } = {
       flashingGirthMm: intOrNull(row.flashing_girth_mm),
       verificationState: text(row.verification_state) as CatalogueProfile['verificationState'],
       priceBasis: text(row.price_basis) as CatalogueProfile['priceBasis'],
+      sourceType: (text(row.source_type) || 'SYNTHETIC') as CatalogueProfile['sourceType'],
       sourceNote: text(row.source_note),
+      sourceDocument: text(row.source_document),
+      sourceRevision: text(row.source_revision),
+      verifiedAt: textOrNull(row.verified_at),
+      verifiedBy: text(row.verified_by),
+      archivedAt: textOrNull(row.archived_at),
       revision: text(row.revision),
       effectiveFrom: text(row.effective_from),
+    }),
+  },
+
+  catalogueRevisions: {
+    table: 'catalogue_revisions',
+    orderBy: { column: 'superseded_at', ascending: true },
+    toRow: (entity, businessId) => ({
+      id: entity.id,
+      business_id: businessId,
+      profile_id: entity.profileId,
+      revision: entity.revision,
+      superseded_at: entity.supersededAt,
+      superseded_by_revision: entity.supersededByRevision,
+      spec: entity.spec,
+    }),
+    fromRow: (row) => ({
+      id: text(row.id),
+      profileId: text(row.profile_id),
+      revision: text(row.revision),
+      supersededAt: text(row.superseded_at),
+      supersededByRevision: text(row.superseded_by_revision),
+      spec: (row.spec ?? {}) as CatalogueSpecification,
     }),
   },
 
@@ -480,6 +517,8 @@ export const TABLE_PLANS: { [K in CollectionKey]: TablePlan<K> } = {
       executed_in: entity.executedIn,
       is_authoritative: entity.isAuthoritative,
       geometry_revision_id: entity.geometryRevisionId ?? null,
+      profile_id: entity.profileId ?? null,
+      catalogue_revision: entity.catalogueRevision ?? null,
       created_at: entity.createdAt,
     }),
     fromRow: (row) => ({
@@ -496,6 +535,8 @@ export const TABLE_PLANS: { [K in CollectionKey]: TablePlan<K> } = {
       executedIn: text(row.executed_in) === 'server' ? 'server' : 'client',
       isAuthoritative: bool(row.is_authoritative),
       geometryRevisionId: textOrNull(row.geometry_revision_id),
+      profileId: textOrNull(row.profile_id),
+      catalogueRevision: textOrNull(row.catalogue_revision),
     }),
   },
 
@@ -568,6 +609,7 @@ export const TABLE_PLANS: { [K in CollectionKey]: TablePlan<K> } = {
 export const COLLECTION_ORDER: CollectionKey[] = [
   'customers',
   'catalogue',
+  'catalogueRevisions',
   'jobs',
   'planes',
   'flashings',

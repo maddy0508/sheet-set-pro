@@ -265,6 +265,18 @@ describe('a workspace saved by an earlier build', () => {
     expect(normaliseState(saved as unknown as AppState).planes).toEqual([]);
   });
 
+  it('reads a product saved before catalogue verification as neither archived nor verified', () => {
+    const saved = createInitialState() as unknown as Record<string, unknown>;
+    const profile = saved.catalogue as Record<string, unknown>[];
+    delete profile[0].archivedAt;
+    delete profile[0].verifiedAt;
+
+    const state = normaliseState(saved as unknown as AppState);
+
+    expect(state.catalogue[0].archivedAt).toBeNull();
+    expect(state.catalogue[0].verifiedAt).toBeNull();
+  });
+
   it('keeps the records the operator already had', () => {
     const saved = createInitialState();
     saved.customers = [{ ...saved.customers[0], id: 'kept', name: 'Kept Customer' }];

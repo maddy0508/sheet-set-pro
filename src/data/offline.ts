@@ -81,6 +81,14 @@ export function normaliseState(saved: AppState): AppState {
   for (const key of Object.keys(base) as (keyof AppState)[]) {
     if (Array.isArray(base[key]) && !Array.isArray(record[key])) record[key] = base[key];
   }
+  // Catalogue verification added `archivedAt` and `verifiedAt`. A product saved before that has
+  // neither, and every reader treats a non-null value as "archived", so the whole catalogue would
+  // read as withdrawn. No timestamp means neither, which is what these records are.
+  merged.catalogue = merged.catalogue.map((profile) => ({
+    ...profile,
+    archivedAt: profile.archivedAt ?? null,
+    verifiedAt: profile.verifiedAt ?? null,
+  }));
   return merged;
 }
 

@@ -89,6 +89,7 @@ export async function loadWorkspace(): Promise<AppState> {
     evidence: [],
     measurements: [],
     catalogue: [],
+    catalogueRevisions: [],
     estimates: [],
     quotes: [],
     invoices: [],
