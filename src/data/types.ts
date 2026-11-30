@@ -1,3 +1,5 @@
+import type { GeometryRevision } from '@/domain/geometryRevision';
+
 import type { EvidenceKind, FlashingKind, MeasurementGrade, PlaneGeometry, SourceType } from '@/domain/types';
 
 export type Id = string;
@@ -258,6 +260,8 @@ export type CalcSnapshot = {
   blockingIssues: number;
   executedIn: 'client' | 'server';
   isAuthoritative: boolean;
+  /** The accepted geometry this calculation was made from, when the job has one. */
+  geometryRevisionId?: string | null;
 };
 
 export type ActivityEvent = {
@@ -285,5 +289,6 @@ export type AppState = {
   payments: Payment[];
   allocations: Allocation[];
   snapshots: CalcSnapshot[];
+  geometryRevisions: GeometryRevision[];
   activity: ActivityEvent[];
 };

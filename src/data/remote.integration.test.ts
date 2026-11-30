@@ -2,6 +2,8 @@ import { createClient } from '@supabase/supabase-js';
 import { describe, expect, it } from 'vitest';
 import type { Allocation, AppState, Customer, Evidence, Invoice, Job, Measurement, Payment, Plane, Quote } from './types';
 import { captureInvoiceSnapshot } from '@/lib/document';
+import { buildRevision } from '@/domain/geometryRevision';
+import { divideOutline } from '@/domain/roofPlanes';
 import { claimWorkspace, fetchWorkspaceStatus, loadWorkspace, persistStateChange } from './remote';
 
 /**
@@ -379,6 +381,76 @@ run('persistence over the real API', () => {
     const removed: AppState = { ...afterSave, planes: afterSave.planes.filter((row) => row.id !== newPlane.id) };
     await persistStateChange(afterSave, removed);
     expect((await loadWorkspace()).planes.some((row) => row.id === newPlane.id)).toBe(false);
+  });
+
+  it('saves a geometry revision, accepts it, and freezes the accepted geometry', async () => {
+    const before = await loadWorkspace();
+
+    const outline = [
+      { xMm: 0, yMm: 0 },
+      { xMm: 6000, yMm: 0 },
+      { xMm: 6000, yMm: 4000 },
+      { xMm: 0, yMm: 4000 },
+    ];
+    const revision = buildRevision({
+      id: 'd0d0d0d0-3333-4333-8333-000000000001',
+      jobId: job.id,
+      revision: 1,
+      outline,
+      planes: divideOutline(outline, 'gable', { pitchMicrodeg: 22_500_000, fall: 'south' }),
+      provenance: {
+        kind: 'manual',
+        imageRef: null,
+        imageWidthPx: null,
+        imageHeightPx: null,
+        groundSampleMmPerPx: null,
+        crsEpsg: null,
+        georeferencing: 'none',
+        controlPointResidualRm: null,
+        aiModels: [],
+        capturedAt: null,
+        method: 'API integration fixture.',
+      },
+      operatorEdits: 1,
+      createdAt: stamp,
+    });
+
+    const drafted: AppState = { ...before, geometryRevisions: [...before.geometryRevisions, revision] };
+    await persistStateChange(before, drafted);
+
+    const afterDraft = await loadWorkspace();
+    const stored = afterDraft.geometryRevisions.find((row) => row.id === revision.id);
+    expect(stored?.state).toBe('DRAFT');
+    expect(stored?.outline).toHaveLength(4);
+    expect(stored?.planes).toHaveLength(2);
+    expect(stored?.fingerprint).toBe(revision.fingerprint);
+    expect(stored?.provenance.method).toBe('API integration fixture.');
+
+    const acceptedAt = '2026-11-28T06:00:00.000Z';
+    const accepted: AppState = {
+      ...afterDraft,
+      geometryRevisions: afterDraft.geometryRevisions.map((row) =>
+        row.id === revision.id ? { ...row, state: 'ACCEPTED' as const, acceptedAt } : row,
+      ),
+    };
+    await persistStateChange(afterDraft, accepted);
+    const afterAccept = await loadWorkspace();
+    const acceptedRow = afterAccept.geometryRevisions.find((row) => row.id === revision.id);
+    expect(acceptedRow?.state).toBe('ACCEPTED');
+    expect(acceptedRow?.acceptedAt).not.toBeNull();
+
+    // The database refuses to rewrite the geometry of an accepted revision, so a stale device
+    // cannot quietly replace the roof the job was measured from.
+    const rewrite: AppState = {
+      ...afterAccept,
+      geometryRevisions: afterAccept.geometryRevisions.map((row) =>
+        row.id === revision.id ? { ...row, outline: [], fingerprint: 'rewritten' } : row,
+      ),
+    };
+    await expect(persistStateChange(afterAccept, rewrite)).rejects.toThrow(/cannot be edited/i);
+    expect((await loadWorkspace()).geometryRevisions.find((row) => row.id === revision.id)?.fingerprint).toBe(
+      revision.fingerprint,
+    );
   });
 
   it('rolls back the earlier tables when a later record in the same save is refused', async () => {

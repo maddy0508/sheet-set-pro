@@ -83,6 +83,7 @@ export function createInitialState(): AppState {
     payments: [],
     allocations: [],
     snapshots: [],
+    geometryRevisions: [],
     activity: [
       {
         id: 'activity-1',

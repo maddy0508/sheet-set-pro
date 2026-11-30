@@ -95,6 +95,7 @@ export async function loadWorkspace(): Promise<AppState> {
     payments: [],
     allocations: [],
     snapshots: [],
+    geometryRevisions: [],
     activity: [],
   } as AppState;
 

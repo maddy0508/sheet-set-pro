@@ -1,3 +1,4 @@
+import { createInitialState } from './seed';
 import type { AppState } from './types';
 
 /**
@@ -65,6 +66,23 @@ const parse = <T>(raw: string | null): T | null => {
     return null;
   }
 };
+
+/**
+ * Fills in collections a workspace saved by an earlier build does not have.
+ *
+ * A missing collection is not an empty one: the page that reads it would throw and blank
+ * the whole job, and the operator's own work would look lost. Every collection is a list,
+ * so an absent or non-list value is replaced with the empty list it should have been.
+ */
+export function normaliseState(saved: AppState): AppState {
+  const base = createInitialState();
+  const merged = { ...base, ...saved } as AppState;
+  const record = merged as unknown as Record<string, unknown>;
+  for (const key of Object.keys(base) as (keyof AppState)[]) {
+    if (Array.isArray(base[key]) && !Array.isArray(record[key])) record[key] = base[key];
+  }
+  return merged;
+}
 
 export function readCache(store: KeyValueStore | null): WorkspaceCache | null {
   if (!store) return null;

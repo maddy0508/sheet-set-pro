@@ -28,13 +28,27 @@ import {
   enqueue,
   isNetworkFailure,
   isOnline,
+  normaliseState,
   readCache,
   readOutbox,
   writeCache,
 } from './offline';
 import { computeTotals } from '@/domain/pricing';
 import { checkAllocation, checkInvoiceVoid, checkPaymentAmount, decideGst } from '@/domain/commercial';
-import { fingerprint } from '@/domain/units';
+import { fingerprint, formatAreaM2 } from '@/domain/units';
+import {
+  GeometryRevisionError,
+  acceptRevision,
+  buildRevision,
+  nextRevisionNumber,
+  type AiProposal,
+  type GeometryProvenance,
+  type GeometryRevision,
+} from '@/domain/geometryRevision';
+import type { AffineTransform } from '@/domain/geo';
+import type { AnalysisResult } from '@/data/aiService';
+import type { OutlinePoint } from '@/domain/outline';
+import type { PlaneDraft } from '@/domain/roofPlanes';
 import {
   currentInvoiceQuote,
   geometryApprovalFingerprint,
@@ -61,13 +75,28 @@ const uid = () =>
     : `id-${Date.now()}-${Math.random().toString(16).slice(2)}`;
 const nowIso = () => new Date().toISOString();
 
+/**
+ * An AI analysis on its way from the aerial tab to the outline editor.
+ *
+ * It is held in memory only: the analysis describes an image, not the workspace, and it stops
+ * being meaningful the moment the operator leaves the job. Geometry is what gets saved, once
+ * the operator has made it.
+ */
+export type StagedAerialOutline = {
+  jobId: string;
+  analysis: AnalysisResult;
+  candidateId: string;
+  transform: AffineTransform;
+  imageRef: string | null;
+};
+
 function load(): AppState {
   try {
     const raw = localStorage.getItem(STORAGE_KEY);
     if (!raw) return createInitialState();
     const parsed = JSON.parse(raw) as AppState;
     if (!parsed || parsed.version !== 1) return createInitialState();
-    return parsed;
+    return normaliseState(parsed);
   } catch {
     return createInitialState();
   }
@@ -141,6 +170,21 @@ export type Actions = {
   ) => { ok: boolean; message?: string };
   allocatePayment: (paymentId: string, invoiceId: string, amountCents: number) => { ok: boolean; message?: string };
   recordSnapshot: (snapshot: Omit<CalcSnapshot, 'id' | 'createdAt'>) => void;
+  stageAerialOutline: (staged: StagedAerialOutline) => void;
+  takeStagedAerialOutline: (jobId: string) => StagedAerialOutline | null;
+  saveGeometryRevision: (
+    jobId: string,
+    input: {
+      outline: OutlinePoint[];
+      planes: PlaneDraft[];
+      provenance: GeometryProvenance;
+      aiProposal: AiProposal | null;
+      operatorEdits: number;
+      featureOverrides?: { key: string; kind: string }[];
+    },
+  ) => { ok: boolean; message?: string; revision?: GeometryRevision };
+  acceptGeometryRevision: (revisionId: string) => { ok: boolean; message?: string };
+  deleteGeometryDraft: (revisionId: string) => { ok: boolean; message?: string };
   /** Replaces the workspace with a verified backup. Refused or failed restores change nothing. */
   restoreWorkspace: (backup: WorkspaceBackup) => Promise<{ ok: boolean; message?: string }>;
   resetWorkspace: () => void;
@@ -245,7 +289,7 @@ function bootState(): Boot {
   const pending = readOutbox(store).length;
 
   return {
-    state: cached ? cached.state : emptyState(),
+    state: cached ? normaliseState(cached.state) : emptyState(),
     sync: {
       mode: 'remote',
       status: cached ? 'ready' : 'loading',
@@ -259,6 +303,7 @@ function bootState(): Boot {
 }
 
 export function AppStoreProvider({ children }: { children: ReactNode }) {
+  const stagedAerial = useRef<StagedAerialOutline | null>(null);
   const [boot] = useState(bootState);
   const [state, applyState] = useState<AppState>(boot.state);
   const stateRef = useRef(state);
@@ -1141,6 +1186,113 @@ export function AppStoreProvider({ children }: { children: ReactNode }) {
           ...prev,
           snapshots: [{ ...snapshot, id: uid(), createdAt: nowIso() }, ...prev.snapshots].slice(0, 200),
         })),
+
+      stageAerialOutline: (staged) => {
+        stagedAerial.current = staged;
+      },
+
+      takeStagedAerialOutline: (jobId) => {
+        const staged = stagedAerial.current;
+        if (!staged || staged.jobId !== jobId) return null;
+        stagedAerial.current = null;
+        return staged;
+      },
+
+      saveGeometryRevision: (jobId, input) => {
+        let outcome: { ok: boolean; message?: string; revision?: GeometryRevision } = { ok: true };
+        commit((prev) => {
+          try {
+            const revision = buildRevision({
+              id: uid(),
+              jobId,
+              revision: nextRevisionNumber(prev.geometryRevisions, jobId),
+              outline: input.outline,
+              planes: input.planes,
+              provenance: input.provenance,
+              aiProposal: input.aiProposal,
+              operatorEdits: input.operatorEdits,
+              createdAt: nowIso(),
+              featureOverrides: (input.featureOverrides ?? []) as Parameters<typeof buildRevision>[0]['featureOverrides'],
+            });
+            outcome = { ok: true, revision };
+            return {
+              ...prev,
+              geometryRevisions: [...prev.geometryRevisions, revision],
+              activity: withActivity(
+                prev,
+                'roof.geometry.drafted',
+                'job',
+                jobId,
+                `Geometry revision ${revision.revision} saved: ${revision.readiness.state.toLowerCase()}.`,
+              ),
+            };
+          } catch (error) {
+            outcome = {
+              ok: false,
+              message: error instanceof Error ? error.message : 'The roof geometry could not be saved.',
+            };
+            return prev;
+          }
+        });
+        return outcome;
+      },
+
+      acceptGeometryRevision: (revisionId) => {
+        let outcome: { ok: boolean; message?: string } = { ok: true };
+        commit((prev) => {
+          const target = prev.geometryRevisions.find((revision) => revision.id === revisionId);
+          if (!target) {
+            outcome = { ok: false, message: 'That geometry revision is no longer part of this job.' };
+            return prev;
+          }
+          try {
+            const acceptance = acceptRevision(prev.geometryRevisions, revisionId, { now: nowIso(), makePlaneId: uid });
+            if (acceptance.planes.length === 0) return prev;
+            return {
+              ...prev,
+              geometryRevisions: acceptance.revisions,
+              planes: [...prev.planes.filter((plane) => plane.jobId !== target.jobId), ...acceptance.planes],
+              activity: withActivity(
+                prev,
+                'roof.geometry.accepted',
+                'job',
+                target.jobId,
+                `Geometry revision ${target.revision} accepted: ${target.metrics.planeCount} plane${
+                  target.metrics.planeCount === 1 ? '' : 's'
+                }, ${formatAreaM2(target.metrics.slopeAreaMm2)} of roof.`,
+              ),
+            };
+          } catch (error) {
+            outcome = {
+              ok: false,
+              message:
+                error instanceof GeometryRevisionError || error instanceof Error
+                  ? error.message
+                  : 'The roof geometry could not be accepted.',
+            };
+            return prev;
+          }
+        });
+        return outcome;
+      },
+
+      deleteGeometryDraft: (revisionId) => {
+        let outcome: { ok: boolean; message?: string } = { ok: true };
+        commit((prev) => {
+          const target = prev.geometryRevisions.find((revision) => revision.id === revisionId);
+          if (!target) {
+            outcome = { ok: false, message: 'That geometry revision is no longer part of this job.' };
+            return prev;
+          }
+          // An accepted revision is the record the job was measured from; it is superseded, never deleted.
+          if (target.state !== 'DRAFT') {
+            outcome = { ok: false, message: 'Only a saved draft can be deleted. An accepted revision is kept as the record.' };
+            return prev;
+          }
+          return { ...prev, geometryRevisions: prev.geometryRevisions.filter((revision) => revision.id !== revisionId) };
+        });
+        return outcome;
+      },
 
       restoreWorkspace: (backup) =>
         // Success is reported only once the write has been confirmed; the same write path

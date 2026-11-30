@@ -8,6 +8,7 @@ import { Badge, Card, Field, JobStatusBadge, Notice, SelectInput, SourceBadge, S
 import { IconAlert, IconArrowLeft, IconCheck } from '@/ui/icons';
 import type { JobStatus } from '@/data/types';
 import { MeasureTab } from './job/MeasureTab';
+import { OutlineTab } from './job/OutlineTab';
 import { RoofTab } from './job/RoofTab';
 import { AerialTab } from './job/AerialTab';
 import { LayoutTab } from './job/LayoutTab';
@@ -20,6 +21,7 @@ const ModelTab = lazy(() => import('./job/ModelTab').then((module) => ({ default
 type TabId =
   | 'overview'
   | 'measure'
+  | 'outline'
   | 'roof'
   | 'aerial'
   | 'model'
@@ -32,6 +34,7 @@ type TabId =
 const TAB_IDS: TabId[] = [
   'overview',
   'measure',
+  'outline',
   'roof',
   'aerial',
   'model',
@@ -93,7 +96,12 @@ export function JobWorkspace() {
   const tabProps = { job, planes, flashings, evidence, measurements, profile, computation, costing };
 
   const nextStep = (() => {
-    if (planes.length === 0) return { label: 'Capture the roof', tab: 'roof' as TabId, detail: 'Draw or enter the roof planes to begin.' };
+    if (planes.length === 0)
+      return {
+        label: 'Capture the roof',
+        tab: 'outline' as TabId,
+        detail: 'Trace the outline, divide it into planes and accept the geometry.',
+      };
     if (computation.blockingCount > 0) return { label: 'Resolve validation', tab: 'roof' as TabId, detail: `${computation.blockingCount} blocking check${computation.blockingCount === 1 ? '' : 's'} must be cleared.` };
     if (!computation.layout.ok) return { label: 'Complete the product rules', tab: 'layout' as TabId, detail: computation.layout.reason };
     if (estimates.length === 0) return { label: 'Build an estimate', tab: 'commercial' as TabId, detail: 'Turn the bill of materials into a priced revision.' };
@@ -179,6 +187,12 @@ export function JobWorkspace() {
           items={[
             { id: 'overview', label: 'Overview' },
             { id: 'measure', label: 'Measure', count: measurements.filter((m) => m.isActive).length },
+            {
+              id: 'outline',
+              label: 'Roof outline',
+              count: state.geometryRevisions.filter((revision) => revision.jobId === job.id && revision.state !== 'SUPERSEDED')
+                .length,
+            },
             { id: 'roof', label: 'Roof', count: planes.length },
             { id: 'aerial', label: 'Aerial & AI' },
             { id: 'model', label: '3D model', count: planes.length },
@@ -363,6 +377,7 @@ export function JobWorkspace() {
           )}
 
           {activeTab === 'measure' && <MeasureTab {...tabProps} />}
+          {activeTab === 'outline' && <OutlineTab {...tabProps} />}
           {activeTab === 'roof' && <RoofTab {...tabProps} />}
           {activeTab === 'aerial' && <AerialTab job={job} />}
           {activeTab === 'model' && (

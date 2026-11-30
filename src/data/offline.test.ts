@@ -1,6 +1,6 @@
 import { beforeEach, describe, expect, it } from 'vitest';
 import { createInitialState } from './seed';
-import { readCache, writeCache, clearCache } from './offline';
+import { readCache, writeCache, clearCache, normaliseState } from './offline';
 import type { KeyValueStore, SavePayload } from './offline';
 import {
   OUTBOX_FOLD_THRESHOLD,
@@ -243,5 +243,36 @@ describe('failure classification', () => {
     expect(isNetworkFailure(new Error('Saving the workspace (jobs): violates foreign key constraint'))).toBe(false);
     expect(isNetworkFailure({ message: 'new row violates row-level security policy', code: '42501' })).toBe(false);
     expect(isNetworkFailure(null)).toBe(false);
+  });
+});
+
+describe('a workspace saved by an earlier build', () => {
+  it('gains the collections it does not have yet', () => {
+    const saved = createInitialState() as unknown as Record<string, unknown>;
+    delete saved.geometryRevisions;
+    saved.jobs = [];
+
+    const state = normaliseState(saved as unknown as AppState);
+
+    expect(state.geometryRevisions).toEqual([]);
+    expect(state.jobs).toEqual([]);
+  });
+
+  it('replaces a collection the file holds as null', () => {
+    const saved = createInitialState() as unknown as Record<string, unknown>;
+    saved.planes = null;
+
+    expect(normaliseState(saved as unknown as AppState).planes).toEqual([]);
+  });
+
+  it('keeps the records the operator already had', () => {
+    const saved = createInitialState();
+    saved.customers = [{ ...saved.customers[0], id: 'kept', name: 'Kept Customer' }];
+
+    const state = normaliseState({ ...saved, customers: saved.customers.slice(0, 1) });
+
+    expect(state.customers).toHaveLength(1);
+    expect(state.customers[0].name).toBe('Kept Customer');
+    expect(state.company.id).toBe(saved.company.id);
   });
 });

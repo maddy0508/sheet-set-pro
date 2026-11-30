@@ -207,6 +207,22 @@ function intSqrt(value: number): number {
   return Number(x);
 }
 
+/** Plan distance between two points, in whole millimetres. */
+export function segmentLengthMm(from: PlanPoint, to: PlanPoint): number {
+  const dx = to.xMm - from.xMm;
+  const dy = to.yMm - from.yMm;
+  return intSqrt(dx * dx + dy * dy);
+}
+
+/** Closed-perimeter length of a plan polygon, in whole millimetres. */
+export function polygonPerimeterMm(points: PlanPoint[]): number {
+  let total = 0;
+  for (let index = 0; index < points.length; index += 1) {
+    total += segmentLengthMm(points[index], points[(index + 1) % points.length]);
+  }
+  return total;
+}
+
 function distanceMm(from: Vec3, to: Vec3): number {
   const dx = to.xMm - from.xMm;
   const dy = to.yMm - from.yMm;
@@ -215,7 +231,7 @@ function distanceMm(from: Vec3, to: Vec3): number {
 }
 
 /** Area of a plan polygon (shoelace), so a hip end counts as the triangle it is. */
-function polygonAreaMm2(points: PlanPoint[]): number {
+export function polygonAreaMm2(points: PlanPoint[]): number {
   let sum = 0;
   for (let i = 0; i < points.length; i += 1) {
     const current = points[i];
