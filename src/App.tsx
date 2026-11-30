@@ -1,4 +1,5 @@
-import { BrowserRouter, Route, Routes } from 'react-router-dom';
+import { Capacitor } from '@capacitor/core';
+import { BrowserRouter, HashRouter, Route, Routes } from 'react-router-dom';
 import { AuthGate } from '@/auth/AuthGate';
 import { AppStoreProvider } from '@/data/store';
 import { AppShell } from '@/layout/AppShell';
@@ -10,11 +11,17 @@ import { JobWorkspace } from '@/pages/JobWorkspace';
 import { CataloguePage } from '@/pages/Catalogue';
 import { SettingsPage } from '@/pages/Settings';
 
+/**
+ * A packaged app has no server to rewrite a path back to index.html, so the native shell uses hash
+ * routes and the browser keeps ordinary paths.
+ */
+const Router = Capacitor.isNativePlatform() ? HashRouter : BrowserRouter;
+
 export default function App() {
   return (
     <AuthGate>
       <AppStoreProvider>
-        <BrowserRouter>
+        <Router>
           <DataGate>
             <Routes>
               <Route element={<AppShell />}>
@@ -36,7 +43,7 @@ export default function App() {
               </Route>
             </Routes>
           </DataGate>
-        </BrowserRouter>
+        </Router>
       </AppStoreProvider>
     </AuthGate>
   );

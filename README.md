@@ -17,6 +17,27 @@ npm run test:api   # persistence layer against a local PostgREST + PostgreSQL st
 npm run typecheck
 ```
 
+## Mobile builds
+
+The web build is packaged for Android and iOS with Capacitor. The native projects in `android/` and
+`ios/` are generated and kept in the repository; `cap sync` copies the current web build into them.
+
+```bash
+npm run build:native   # web build with relative asset paths for the native shell
+npm run cap:sync       # build and copy into both native projects
+npm run android        # open the Android project in Android Studio
+npm run ios            # open the iOS project in Xcode
+```
+
+Inside the native shell the router switches to hash routes, because a packaged app has no server to
+rewrite a path back to `index.html`. The shell also pads itself for the notch and home bar with
+`safe-area-inset`.
+
+Status: the projects are generated, configured and synced, and both build modes are verified. The
+app has not been built, installed or run on an Android device, an iOS device or a simulator from this
+environment — neither an Android SDK nor Xcode is present here — so on-device behaviour is
+unverified.
+
 ## What works today
 
 | Area | State |

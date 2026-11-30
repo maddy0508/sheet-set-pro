@@ -1376,9 +1376,12 @@ tr.row-clickable {
     font-size: 23px;
   }
 
-  /* iOS keeps a home bar over the bottom of the page. */
+  /* iOS keeps a home bar over the bottom of the page and a notch over the top. */
   .shell {
+    padding-top: env(safe-area-inset-top, 0px);
     padding-bottom: env(safe-area-inset-bottom, 0px);
+    padding-left: env(safe-area-inset-left, 0px);
+    padding-right: env(safe-area-inset-right, 0px);
   }
 }
 
