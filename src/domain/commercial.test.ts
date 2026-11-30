@@ -5,8 +5,10 @@ import {
   checkAllocation,
   checkInvoiceVoid,
   checkPaymentAmount,
+  checkPaymentFitsInvoices,
   decideGst,
   invoiceOutstanding,
+  invoicePaymentState,
 } from './commercial';
 
 const payment = (amountCents: number): Payment => ({
@@ -178,5 +180,65 @@ describe('allocation totals', () => {
   it('sums only the allocations for the invoice asked about', () => {
     const allocations = [allocation('pay-1', 'inv-1', 1000), allocation('pay-1', 'inv-2', 5000)];
     expect(allocatedToInvoice(allocations, 'inv-1')).toBe(1000);
+  });
+});
+
+describe('invoice payment state', () => {
+  it('is unpaid until money is allocated, part paid in between, paid at the total', () => {
+    const inv = invoice('issued', 100_000);
+    expect(invoicePaymentState(inv, [])).toBe('unpaid');
+    expect(invoicePaymentState(inv, [allocation('pay-1', 'inv-1', 40_000)])).toBe('part_paid');
+    expect(invoicePaymentState(inv, [allocation('pay-1', 'inv-1', 40_000), allocation('pay-2', 'inv-1', 60_000)])).toBe('paid');
+  });
+
+  it('never reports a draft or void invoice as paid', () => {
+    const allocations = [allocation('pay-1', 'inv-1', 100_000)];
+    expect(invoicePaymentState(invoice('draft', 100_000), allocations)).toBe('unpaid');
+    expect(invoicePaymentState(invoice('voided', 100_000), allocations)).toBe('unpaid');
+    expect(invoicePaymentState(invoice('superseded', 100_000), allocations)).toBe('unpaid');
+  });
+});
+
+describe('payment against the job outstanding', () => {
+  const ask = (amountCents: number, invoices: Invoice[], allocations: Allocation[], payments: Payment[] = []) =>
+    checkPaymentFitsInvoices(amountCents, { invoices, allocations, payments });
+
+  it('accepts a deposit when nothing is invoiced yet', () => {
+    expect(ask(50_000, [invoice('draft', 100_000)], []).ok).toBe(true);
+    expect(ask(50_000, [], []).ok).toBe(true);
+  });
+
+  it('accepts a payment up to the outstanding balance', () => {
+    const invoices = [invoice('issued', 100_000)];
+    expect(ask(100_000, invoices, []).ok).toBe(true);
+    expect(ask(30_000, invoices, [allocation('pay-1', 'inv-1', 70_000)]).ok).toBe(true);
+  });
+
+  it('refuses more than the outstanding balance and says how much is owed', () => {
+    const invoices = [invoice('issued', 100_000)];
+    const result = ask(120_000, invoices, [allocation('pay-1', 'inv-1', 20_000)]);
+    expect(result.ok).toBe(false);
+    if (!result.ok) expect(result.message).toContain('$800.00');
+  });
+
+  it('counts money already received but not yet allocated', () => {
+    const invoices = [invoice('issued', 100_000)];
+    const payments = [payment(60_000)];
+    expect(ask(100_000, invoices, [], payments).ok).toBe(false);
+    expect(ask(40_000, invoices, [], payments).ok).toBe(true);
+  });
+
+  it('refuses any further payment once the invoice is paid in full', () => {
+    const invoices = [invoice('issued', 100_000)];
+    const result = ask(100, invoices, [allocation('pay-1', 'inv-1', 100_000)]);
+    expect(result.ok).toBe(false);
+    if (!result.ok) expect(result.message).toMatch(/already paid in full/);
+  });
+
+  it('tells the operator to allocate open payments when credit already covers the debt', () => {
+    const invoices = [invoice('issued', 100_000)];
+    const result = ask(100, invoices, [], [payment(100_000)]);
+    expect(result.ok).toBe(false);
+    if (!result.ok) expect(result.message).toMatch(/Allocate the open payments first/);
   });
 });

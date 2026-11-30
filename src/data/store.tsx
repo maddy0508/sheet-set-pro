@@ -46,7 +46,13 @@ import {
   verifyProfile,
 } from '@/domain/catalogue';
 import { computeTotals } from '@/domain/pricing';
-import { checkAllocation, checkInvoiceVoid, checkPaymentAmount, decideGst } from '@/domain/commercial';
+import {
+  checkAllocation,
+  checkInvoiceVoid,
+  checkPaymentAmount,
+  checkPaymentFitsInvoices,
+  decideGst,
+} from '@/domain/commercial';
 import { fingerprint, formatAreaM2 } from '@/domain/units';
 import {
   GeometryRevisionError,
@@ -1324,10 +1330,17 @@ export function AppStoreProvider({ children }: { children: ReactNode }) {
       },
 
       addPayment: (jobId, input, idempotencyKey) => {
-        const existing = stateRef.current.payments.find((p) => p.idempotencyKey === idempotencyKey);
+        const current = stateRef.current;
+        const existing = current.payments.find((p) => p.idempotencyKey === idempotencyKey);
         if (existing) return { ok: false, message: 'This payment was already recorded.' };
         const amountCheck = checkPaymentAmount(input.amountCents);
         if (!amountCheck.ok) return amountCheck;
+        const fits = checkPaymentFitsInvoices(input.amountCents, {
+          invoices: current.invoices.filter((invoice) => invoice.jobId === jobId),
+          allocations: current.allocations,
+          payments: current.payments.filter((payment) => payment.jobId === jobId),
+        });
+        if (!fits.ok) return fits;
         const payment: Payment = {
           id: uid(),
           jobId,

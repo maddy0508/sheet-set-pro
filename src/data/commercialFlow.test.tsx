@@ -4,6 +4,8 @@ import { act, renderHook } from '@testing-library/react';
 import type { ReactNode } from 'react';
 import { AppStoreProvider, useStore } from '@/data/store';
 import { quoteGeometryState } from '@/domain/approval';
+import { invoicePaymentState, jobOutstanding } from '@/domain/commercial';
+import { formatCents } from '@/domain/units';
 import { divideOutline, type PlaneDraft } from '@/domain/roofPlanes';
 import type { OutlinePoint } from '@/domain/outline';
 import { degToMicro } from '@/domain/units';
@@ -148,19 +150,50 @@ describe('the commercial path from a bare roof to a paid invoice', () => {
     expect(issued.status).toBe('issued');
     expect(issued.snapshot).not.toBeNull();
 
-    const payment = {
-      amountCents: issued.totals.totalCents,
+    const invoiceState = () => invoicePaymentState(
+      result.current.state.invoices.find((item) => item.id === issued.id)!,
+      result.current.state.allocations,
+    );
+    const outstanding = () => jobOutstanding(result.current.state.invoices, result.current.state.allocations);
+
+    // A partial payment settles part of the invoice and is reported as such.
+    const partial = {
+      amountCents: 40_000,
       method: 'eft' as const,
       reference: 'SYNTH-1',
       receivedAt: '2026-11-28T00:00:00.000Z',
     };
-    expect(run(() => actions().addPayment(jobId, payment, 'synthetic-payment-1'))).toEqual({ ok: true });
+    expect(invoiceState()).toBe('unpaid');
+    expect(run(() => actions().addPayment(jobId, partial, 'synthetic-payment-1'))).toEqual({ ok: true });
     // The same key again is the same payment: a retry must not double the ledger.
-    expect(run(() => actions().addPayment(jobId, payment, 'synthetic-payment-1')).ok).toBe(false);
+    expect(run(() => actions().addPayment(jobId, partial, 'synthetic-payment-1')).ok).toBe(false);
     expect(result.current.state.payments.filter((item) => item.jobId === jobId)).toHaveLength(1);
 
     const recorded = result.current.state.payments.find((item) => item.jobId === jobId)!;
-    expect(run(() => actions().allocatePayment(recorded.id, issued.id, issued.totals.totalCents))).toEqual({ ok: true });
+    expect(run(() => actions().allocatePayment(recorded.id, issued.id, partial.amountCents))).toEqual({ ok: true });
+    expect(invoiceState()).toBe('part_paid');
+    expect(outstanding()).toBe(issued.totals.totalCents - partial.amountCents);
+
+    // More than the job owes is refused, and the refusal names the balance.
+    const over = run(() =>
+      actions().addPayment(jobId, { ...partial, amountCents: outstanding() + 100, reference: 'SYNTH-OVER' }, 'synthetic-payment-over'),
+    );
+    expect(over.ok).toBe(false);
+    expect(over.message).toContain(formatCents(outstanding()));
+
+    // The balance clears the invoice and the job reads as paid.
+    const balance = outstanding();
+    expect(run(() => actions().addPayment(jobId, { ...partial, amountCents: balance, reference: 'SYNTH-2' }, 'synthetic-payment-2'))).toEqual({ ok: true });
+    const second = result.current.state.payments.find((item) => item.reference === 'SYNTH-2')!;
+    expect(run(() => actions().allocatePayment(second.id, issued.id, balance))).toEqual({ ok: true });
+    expect(invoiceState()).toBe('paid');
+    expect(outstanding()).toBe(0);
+    expect(result.current.state.payments.filter((item) => item.jobId === jobId)).toHaveLength(2);
+
+    // A paid invoice takes no more money.
+    const afterPaid = run(() => actions().addPayment(jobId, { ...partial, amountCents: 100, reference: 'SYNTH-3' }, 'synthetic-payment-3'));
+    expect(afterPaid.ok).toBe(false);
+    expect(afterPaid.message).toMatch(/already paid in full/);
 
     // The roof changes: a longer roof is traced and accepted.
     run(() => {

@@ -103,3 +103,20 @@ describe('job costing', () => {
     expect(result.caveats.join(' ')).toContain('Nothing has been invoiced');
   });
 });
+
+describe('profit before anything is invoiced', () => {
+  it('is unknown rather than a loss, because a quote is not revenue', () => {
+    const result = jobCosting({
+      areaMm2: 43_200_000,
+      bomLines: bom,
+      invoices: [],
+      allocations: [],
+      company: { ...company, labourCostCentsPerM2: 1800 },
+    });
+    expect(result.revenueCents).toBe(0);
+    expect(result.totalCostCents).not.toBeNull();
+    expect(result.profitCents).toBeNull();
+    expect(result.marginBp).toBeNull();
+    expect(result.caveats.join(' ')).toContain('Nothing has been invoiced yet');
+  });
+});

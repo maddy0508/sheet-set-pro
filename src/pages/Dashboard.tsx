@@ -117,13 +117,13 @@ export function Dashboard() {
         <Stat label="Roof measured" value={formatAreaM2(totalArea)} hint="Across all captured planes" />
         <Stat
           accent
-          label="Realised profit"
+          label="Invoiced profit"
           value={profitKnown ? formatCents(realisedProfit) : '—'}
           hint={
             profitability.length === 0
               ? 'No invoiced jobs yet'
               : profitKnown
-                ? `Across ${profitability.length} invoiced job${profitability.length === 1 ? '' : 's'}, ex GST`
+                ? `Gross margin on ${profitability.length} invoiced job${profitability.length === 1 ? '' : 's'}, ex GST, from estimated costs`
                 : 'Labour cost not recorded'
           }
         />

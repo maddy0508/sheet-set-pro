@@ -95,3 +95,49 @@ export function decideGst(company: Pick<Company, 'gstRegistered' | 'gstRateConfi
   }
   return { ok: true, applied: true };
 }
+
+/** How much of an issued invoice has been settled by allocations. */
+export type InvoicePaymentState = 'unpaid' | 'part_paid' | 'paid';
+
+export function invoicePaymentState(invoice: Invoice, allocations: Allocation[]): InvoicePaymentState {
+  if (invoice.status !== 'issued') return 'unpaid';
+  const allocated = allocatedToInvoice(allocations, invoice.id);
+  if (allocated <= 0) return 'unpaid';
+  return allocated >= invoice.totals.totalCents ? 'paid' : 'part_paid';
+}
+
+/** Money still owed across every issued invoice of one job. */
+export function jobOutstanding(invoices: Invoice[], allocations: Allocation[]): number {
+  return invoices
+    .filter((invoice) => invoice.status === 'issued')
+    .reduce((sum, invoice) => sum + invoiceOutstanding(invoice, allocations), 0);
+}
+
+/**
+ * A payment records money received, so it may arrive before anything is invoiced — a deposit.
+ * Once invoices are live, taking more than they owe strands an unallocated credit nobody asked
+ * for, so the amount is refused instead of quietly held. Money already received but not yet
+ * allocated counts against the debt, so the same balance cannot be taken twice.
+ */
+export function checkPaymentFitsInvoices(
+  amountCents: number,
+  params: { invoices: Invoice[]; allocations: Allocation[]; payments: Payment[] },
+): Refusal {
+  const { invoices, allocations, payments } = params;
+  if (!invoices.some((invoice) => invoice.status === 'issued')) return OK;
+  const unallocated = payments.reduce((sum, payment) => sum + paymentRemaining(payment, allocations), 0);
+  const allowance = jobOutstanding(invoices, allocations) - unallocated;
+  if (allowance <= 0) {
+    return refuse(
+      unallocated > 0
+        ? `Every issued invoice on this job is paid or covered by ${formatCents(unallocated)} already received. Allocate the open payments first.`
+        : 'Every issued invoice on this job is already paid in full.',
+    );
+  }
+  if (amountCents > allowance) {
+    return refuse(
+      `That is more than the ${formatCents(allowance)} still owed on this job. Record that balance, or invoice the difference first.`,
+    );
+  }
+  return OK;
+}

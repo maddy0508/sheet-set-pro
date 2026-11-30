@@ -672,6 +672,25 @@ button {
 
 .table-wrap {
   overflow-x: auto;
+  overscroll-behavior-x: contain;
+}
+
+/* A wide data table on a phone scrolls sideways; without a visible bar the extra columns look
+   like they were never there. */
+@media (max-width: 520px) {
+  .table-wrap {
+    scrollbar-width: thin;
+  }
+  .table-wrap::-webkit-scrollbar {
+    height: 6px;
+  }
+  .table-wrap::-webkit-scrollbar-thumb {
+    background: var(--ink-500);
+    border-radius: 3px;
+  }
+  .table-wrap::-webkit-scrollbar-track {
+    background: transparent;
+  }
 }
 table.data {
   width: 100%;
@@ -1065,6 +1084,38 @@ tr.row-clickable {
 
 /* Document preview */
 
+.doc-viewport-wrap {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  min-width: 0;
+}
+.doc-toolbar {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12px;
+}
+.doc-toolbar .btn {
+  min-width: 34px;
+  justify-content: center;
+}
+.doc-zoom-value {
+  min-width: 46px;
+  text-align: center;
+  font-variant-numeric: tabular-nums;
+  color: var(--ink-100, #dbe4ec);
+}
+/* The page is fitted by default and magnified on demand; the wrapper scrolls, never the modal. */
+.doc-viewport {
+  overflow: auto;
+  overscroll-behavior: contain;
+  -webkit-overflow-scrolling: touch;
+  max-width: 100%;
+}
+.doc-scale {
+  transform-origin: top left;
+}
 .doc-preview {
   background: linear-gradient(180deg, #fbfcfd, #eef2f6);
   color: #16202a;
@@ -1079,11 +1130,15 @@ tr.row-clickable {
 }
 .doc-preview .doc-head {
   display: flex;
+  flex-wrap: wrap;
   justify-content: space-between;
   gap: 22px;
   padding-bottom: 16px;
   border-bottom: 2px solid #16202a;
   margin-bottom: 16px;
+}
+.doc-preview .doc-head > * {
+  min-width: 0;
 }
 .doc-preview .doc-meta {
   text-align: right;
@@ -1093,9 +1148,18 @@ tr.row-clickable {
 }
 .doc-preview .doc-table {
   width: 100%;
+  table-layout: fixed;
   border-collapse: collapse;
   font-size: 12px;
   margin-top: 6px;
+}
+.doc-preview .doc-table th:first-child,
+.doc-preview .doc-table td:first-child {
+  width: auto;
+  overflow-wrap: anywhere;
+}
+.doc-preview .doc-table .num {
+  width: 21%;
 }
 .doc-preview .doc-table th {
   text-align: left;
@@ -1117,7 +1181,7 @@ tr.row-clickable {
 }
 .doc-preview .doc-totals {
   margin-left: auto;
-  width: 290px;
+  width: min(290px, 100%);
   margin-top: 14px;
   font-size: 12px;
 }
@@ -1141,6 +1205,16 @@ tr.row-clickable {
   font-size: 10.5px;
   color: #4d5c69;
   line-height: 1.6;
+}
+
+@media (max-width: 520px) {
+  .doc-preview {
+    padding: 18px 16px;
+    font-size: 12px;
+  }
+  .doc-preview .doc-meta {
+    text-align: left;
+  }
 }
 
 /* Timeline */
@@ -1407,13 +1481,6 @@ tr.row-clickable {
     justify-content: center;
   }
 
-  .doc-preview {
-    overflow-x: auto;
-  }
-  .doc-table {
-    min-width: 460px;
-  }
-
   .stat-value {
     font-size: 23px;
   }
@@ -1463,12 +1530,12 @@ tr.row-clickable {
     padding: 2px 0;
     text-align: left;
   }
-  table.data.stack td.num {
+  table.data.stack td[data-label] {
     display: inline-block;
     width: auto;
     margin-right: 16px;
   }
-  table.data.stack td.num::before {
+  table.data.stack td[data-label]::before {
     content: attr(data-label);
     display: inline;
     margin-right: 5px;

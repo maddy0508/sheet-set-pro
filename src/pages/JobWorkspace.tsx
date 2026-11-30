@@ -343,14 +343,18 @@ export function JobWorkspace() {
                   </dl>
                 </Card>
 
-                <Card title="Job costing" subtitle="Cost against revenue, excluding GST">
+                <Card title="Job costing" subtitle="Estimated cost against invoiced revenue, excluding GST">
                   <dl className="kv">
-                    <dt>Material cost</dt>
+                    <dt>Material cost (est.)</dt>
                     <dd>{formatCents(costing.materialCostCents)}</dd>
-                    <dt>Labour cost</dt>
+                    <dt>Labour cost (est.)</dt>
                     <dd>{costing.labourCostCents === null ? <span className="faint">Rate not set</span> : formatCents(costing.labourCostCents)}</dd>
-                    <dt>Revenue</dt>
+                    <dt>Invoiced revenue</dt>
                     <dd>{formatCents(costing.revenueCents)}</dd>
+                    <dt>Received</dt>
+                    <dd>{formatCents(costing.receivedCents)}</dd>
+                    <dt>Outstanding</dt>
+                    <dd>{formatCents(costing.outstandingCents)}</dd>
                     <dt>Gross profit</dt>
                     <dd>
                       {costing.profitCents === null ? (

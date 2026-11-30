@@ -4,9 +4,11 @@ import { isOrderGrade } from '@/domain/catalogue';
 import { formatCents } from '@/domain/units';
 import { Badge, Card, EmptyState, Field, Modal, Notice, SelectInput, Stat, TextInput, UnitInput } from '@/ui';
 import { BrandLogo } from '@/ui/BrandLogo';
+import { DocPreview } from '@/ui/DocPreview';
 import { IconAlert, IconCash, IconCheck, IconDoc } from '@/ui/icons';
 import { invoiceDocument } from '@/lib/document';
 import { currentInvoiceQuote, invoiceGeometryState, invoiceReleaseBlocker } from '@/domain/approval';
+import { invoicePaymentState } from '@/domain/commercial';
 import { downloadPdf } from '@/lib/pdf';
 import type { Invoice } from '@/data/types';
 import type { JobTabProps } from './types';
@@ -49,8 +51,9 @@ export function BillingTab({ job, profile }: JobTabProps) {
   const outstandingTotal = invoicedTotal - paidTotal;
   const openPayments = payments.filter((payment) => payment.amountCents - (allocationSums.byPayment.get(payment.id) ?? 0) > 0);
   const openInvoices = issuedInvoices.filter((invoice) => invoice.totals.totalCents - (allocationSums.byInvoice.get(invoice.id) ?? 0) > 0);
-  // With a single candidate the choice is unambiguous, so pre-select it instead of asking twice.
-  const paymentId = allocate.paymentId || (openPayments.length === 1 ? openPayments[0].id : '');
+  // Payments are newest first, so the one just recorded is the default: record then allocate is
+  // one tap. The invoice is only pre-selected when there is exactly one to choose from.
+  const paymentId = allocate.paymentId || openPayments[0]?.id || '';
   const invoiceId = allocate.invoiceId || (openInvoices.length === 1 ? openInvoices[0].id : '');
   const suggestedCents = (() => {
     const payment = openPayments.find((candidate) => candidate.id === paymentId);
@@ -106,6 +109,12 @@ export function BillingTab({ job, profile }: JobTabProps) {
       });
   };
 
+  const openPaymentForm = () => {
+    setIdempotencyKey(crypto.randomUUID());
+    setFeedback('');
+    setShowPayment(true);
+  };
+
   const recordPayment = () => {
     const amount = Math.round(Number(paymentDraft.amount) * 100);
     if (!Number.isFinite(amount) || amount <= 0) {
@@ -121,7 +130,6 @@ export function BillingTab({ job, profile }: JobTabProps) {
       setFeedback(result.message ?? 'Payment was not recorded.');
       return;
     }
-    setIdempotencyKey(crypto.randomUUID());
     setPaymentDraft({ amount: '', method: 'bank_transfer', reference: '', receivedAt: new Date().toISOString().slice(0, 10) });
     setShowPayment(false);
     setFeedback('');
@@ -212,7 +220,7 @@ export function BillingTab({ job, profile }: JobTabProps) {
           />
         ) : (
           <div className="table-wrap">
-            <table className="data">
+            <table className="data stack">
               <thead>
                 <tr>
                   <th>Invoice</th>
@@ -227,6 +235,7 @@ export function BillingTab({ job, profile }: JobTabProps) {
               <tbody>
                 {invoices.map((invoice) => {
                   const allocated = allocationSums.byInvoice.get(invoice.id) ?? 0;
+                  const payment = invoicePaymentState(invoice, state.allocations);
                   const revision = revisionByInvoice.get(invoice.id);
                   const releaseBlocker = invoiceReleaseBlocker(invoice, jobPlanes);
                   return (
@@ -235,16 +244,22 @@ export function BillingTab({ job, profile }: JobTabProps) {
                         <span className="cell-strong">{invoice.number}</span>
                         {invoice.quoteId && <span className="cell-sub">from quote</span>}
                       </td>
-                      <td className="small">
+                      <td className="small" data-label="Issued">
                         {invoice.issuedAt
                           ? new Date(invoice.issuedAt).toLocaleDateString('en-AU')
                           : invoice.status === 'superseded'
                             ? 'Superseded draft'
                             : 'Draft'}
                       </td>
-                      <td className="num">{formatCents(invoice.totals.totalCents)}</td>
-                      <td className="num">{formatCents(allocated)}</td>
-                      <td className="num">{formatCents(balanceOf(invoice))}</td>
+                      <td className="num" data-label="Total">
+                          {formatCents(invoice.totals.totalCents)}
+                        </td>
+                      <td className="num" data-label="Allocated">
+                          {formatCents(allocated)}
+                        </td>
+                      <td className="num" data-label="Balance">
+                          {formatCents(balanceOf(invoice))}
+                        </td>
                       <td>
                         <Badge
                           tone={
@@ -259,6 +274,13 @@ export function BillingTab({ job, profile }: JobTabProps) {
                         >
                           {invoice.status}
                         </Badge>
+                        {invoice.status === 'issued' && (
+                          <span style={{ marginLeft: 6 }}>
+                            <Badge tone={payment === 'paid' ? 'ok' : payment === 'part_paid' ? 'info' : 'warn'}>
+                              {payment === 'paid' ? 'paid' : payment === 'part_paid' ? 'part paid' : 'unpaid'}
+                            </Badge>
+                          </span>
+                        )}
                         {revision && revision.state !== 'CURRENT' && (
                           <span title={revision.reason} style={{ marginLeft: 6 }}>
                             <Badge tone={revision.state === 'STALE' ? 'warn' : 'neutral'}>
@@ -339,7 +361,7 @@ export function BillingTab({ job, profile }: JobTabProps) {
           subtitle="Idempotent: a repeated submission is rejected, not duplicated"
           tight
           action={
-            <button type="button" className="btn btn-secondary btn-sm" onClick={() => setShowPayment(true)}>
+            <button type="button" className="btn btn-secondary btn-sm" onClick={openPaymentForm}>
               <IconCash size={13} />
               Record payment
             </button>
@@ -352,7 +374,7 @@ export function BillingTab({ job, profile }: JobTabProps) {
             </div>
           ) : (
             <div className="table-wrap">
-              <table className="data">
+              <table className="data stack">
                 <thead>
                   <tr>
                     <th>Received</th>
@@ -364,10 +386,18 @@ export function BillingTab({ job, profile }: JobTabProps) {
                 <tbody>
                   {payments.map((payment) => (
                     <tr key={payment.id}>
-                      <td className="small">{new Date(payment.receivedAt).toLocaleDateString('en-AU')}</td>
-                      <td className="small">{payment.method.replace(/_/g, ' ')}</td>
-                      <td className="num">{formatCents(payment.amountCents)}</td>
-                      <td className="num">{formatCents(allocationSums.byPayment.get(payment.id) ?? 0)}</td>
+                      <td className="small" data-label="Received">
+                        {new Date(payment.receivedAt).toLocaleDateString('en-AU')}
+                      </td>
+                      <td className="small" data-label="Method">
+                        {payment.method.replace(/_/g, ' ')}
+                      </td>
+                      <td className="num" data-label="Amount">
+                        {formatCents(payment.amountCents)}
+                      </td>
+                      <td className="num" data-label="Allocated">
+                        {formatCents(allocationSums.byPayment.get(payment.id) ?? 0)}
+                      </td>
                     </tr>
                   ))}
                 </tbody>
@@ -488,6 +518,7 @@ export function BillingTab({ job, profile }: JobTabProps) {
         }
       >
         {previewDoc && (
+          <DocPreview>
           <div className="doc-preview">
             <div className="doc-head">
               <div>
@@ -578,6 +609,7 @@ export function BillingTab({ job, profile }: JobTabProps) {
               Document fingerprint {previewDoc.fingerprint || 'draft, not issued'}.
             </div>
           </div>
+          </DocPreview>
         )}
       </Modal>
     </div>

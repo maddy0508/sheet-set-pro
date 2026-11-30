@@ -6,6 +6,7 @@ import { formatAreaM2, formatCents, MM_PER_M } from '@/domain/units';
 import type { DocLine, Quote } from '@/data/types';
 import { Badge, Card, Field, Modal, Notice, Stat, UnitInput } from '@/ui';
 import { BrandLogo } from '@/ui/BrandLogo';
+import { DocPreview } from '@/ui/DocPreview';
 import { IconAlert, IconCheck, IconDoc } from '@/ui/icons';
 import { quoteDocument } from '@/lib/document';
 import { downloadPdf } from '@/lib/pdf';
@@ -420,6 +421,7 @@ export function CommercialTab({ job, planes, computation, profile }: JobTabProps
         }
       >
         {previewDoc && (
+          <DocPreview>
           <div className="doc-preview">
             <div className="doc-head">
               <div>
@@ -501,6 +503,7 @@ export function CommercialTab({ job, planes, computation, profile }: JobTabProps
               Document fingerprint {previewDoc.fingerprint || 'draft, not issued'}.
             </div>
           </div>
+          </DocPreview>
         )}
       </Modal>
     </div>
