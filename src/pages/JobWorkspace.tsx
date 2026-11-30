@@ -1,6 +1,7 @@
 import { lazy, Suspense, useMemo } from 'react';
 import { Link, useNavigate, useParams, useSearchParams } from 'react-router-dom';
 import { useStore } from '@/data/store';
+import { describeActivityType, jobTimeline } from '@/domain/activity';
 import { computeJob } from '@/lib/jobCalc';
 import { jobCosting } from '@/lib/costing';
 import { formatAreaM2, formatCents, formatMm } from '@/domain/units';
@@ -84,7 +85,7 @@ export function JobWorkspace() {
   const invoices = state.invoices.filter((i) => i.jobId === job.id);
   const estimates = state.estimates.filter((e) => e.jobId === job.id);
   const payments = state.payments.filter((p) => p.jobId === job.id);
-  const jobActivity = state.activity.filter((event) => event.subjectId === job.id || (event.subjectType === 'job' && event.subjectId === job.id));
+  const jobActivity = jobTimeline(state.activity, job.id);
 
   const costing = jobCosting({
     areaMm2: computation.areaMm2,
@@ -383,11 +384,14 @@ export function JobWorkspace() {
           {activeTab === 'activity' && (
             <Card title="Activity" subtitle="Append-only record of what happened to this job">
               {jobActivity.length === 0 ? (
-                <div className="small muted">No activity recorded yet.</div>
+                <div className="small muted" data-testid="activity-empty">
+                  Nothing has been recorded against this job yet. Creating the job, capturing a roof, recording a
+                  measurement, issuing a quote or taking a payment each add an entry here.
+                </div>
               ) : (
-                <ul className="timeline">
+                <ul className="timeline" data-testid="activity-timeline">
                   {jobActivity.map((event) => (
-                    <li key={event.id}>
+                    <li key={event.id} data-testid="activity-event">
                       <div className="when">
                         {new Date(event.at).toLocaleString('en-AU', {
                           day: '2-digit',
@@ -397,7 +401,10 @@ export function JobWorkspace() {
                           minute: '2-digit',
                         })}
                       </div>
-                      <div className="what">{event.detail}</div>
+                      <div className="what">
+                        <strong>{describeActivityType(event.type)}</strong>
+                        <div>{event.detail}</div>
+                      </div>
                       <div className="small faint mono">{event.type}</div>
                     </li>
                   ))}
