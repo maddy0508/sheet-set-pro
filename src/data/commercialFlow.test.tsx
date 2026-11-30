@@ -135,6 +135,11 @@ describe('the commercial path from a bare roof to a paid invoice', () => {
 
     // Invoice the quote, then take the money once.
     expect(run(() => actions().createInvoice(jobId, quote.id))).toEqual({ ok: true });
+    // The same quote must not be billed twice by a second tap.
+    const secondInvoice = run(() => actions().createInvoice(jobId, quote.id));
+    expect(secondInvoice.ok).toBe(false);
+    expect(secondInvoice.message).toMatch(/already on invoice INV-/);
+    expect(result.current.state.invoices.filter((item) => item.jobId === jobId)).toHaveLength(1);
     const draftInvoice = result.current.state.invoices.find((item) => item.jobId === jobId)!;
     expect(draftInvoice.geometryFingerprint).toBe(quote.geometryFingerprint);
     expect(run(() => actions().issueInvoice(draftInvoice.id))).toEqual({ ok: true });

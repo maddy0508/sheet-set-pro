@@ -1179,6 +1179,12 @@ export function AppStoreProvider({ children }: { children: ReactNode }) {
         if (quote) {
           const blocker = quoteReleaseBlocker(quote, current.planes.filter((plane) => plane.jobId === jobId));
           if (blocker) return { ok: false, message: blocker };
+          // A quote is billed once. Superseded and voided invoices are history, not a live bill,
+          // so a replacement after a supersede still goes through.
+          const live = current.invoices.find(
+            (invoice) => invoice.quoteId === quoteId && (invoice.status === 'draft' || invoice.status === 'issued'),
+          );
+          if (live) return { ok: false, message: `Quote ${quote.number} is already on invoice ${live.number}.` };
         }
         commit((prev) => {
           const quote = prev.quotes.find((q) => q.id === quoteId) ?? null;
