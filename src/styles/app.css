@@ -798,6 +798,13 @@ tr.row-clickable {
 .tabs[data-fade='both'] {
   mask-image: linear-gradient(to right, transparent 0, #000 26px, #000 calc(100% - 26px), transparent 100%);
 }
+/* A wide screen has room for every tab; wrapping beats hiding two of them behind a fade. */
+@media (min-width: 1181px) {
+  .tabs {
+    flex-wrap: wrap;
+    overflow-x: visible;
+  }
+}
 /* Clears the sticky topbar when a tab change scrolls the strip into view. */
 .tabs-anchor {
   scroll-margin-top: 68px;
