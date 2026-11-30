@@ -235,6 +235,61 @@ outline** tab does that:
   revision, and revision numbers are unique per job so two devices cannot silently overwrite
   each other.
 
+## Roofing calculation method
+
+Sheet lengths, roof area and flashing quantities follow the Australian sheet-roofing method
+(Stramit's *Roofing Installation Guide*), implemented in the engine rather than in a
+spreadsheet formula:
+
+| Figure | Rule | Where |
+| --- | --- | --- |
+| Slope factor | `1 / cos(pitch)`. Pitch in whole micro-degrees; cosine from a quarter-degree table with linear interpolation; factor rounded to a millionth | `src/domain/pitch.ts` |
+| Sheet length | `(horizontal run + gutter overhang) x slope factor` | `src/domain/layout.ts` |
+| Roof area | `adjusted plan area x slope factor`, per plane at its own pitch | `src/domain/roof3d.ts` |
+| Hip factor | `sqrt(2 + tan(pitch)^2)` — the 3D length of a 45 degree hip per millimetre of half-span | `src/domain/pitch.ts` |
+| Hip capping | `(half-span + overhang) x hip factor x hips`. The hip count comes from the model | `src/domain/flashingRules.ts` |
+| Ridge capping | `(building length - building width) x 1.05` for a rectangular hipped roof; otherwise the model's own ridge run with the same 5% allowance | `src/domain/flashingRules.ts` |
+
+**The overhang is applied on plan, once.** The job carries a gutter overhang (50 mm by
+default) and a plane can override it. It is added to the ridge-to-fascia run *before* the
+slope factor, so it reaches both the sheeted area and every sheet length. A plane is stored
+up the slope, so the run is recovered with the cosine first and the factor is applied once.
+A hip or barge capping runs to the corner of the gutter, so `suggestFlashings` extends those
+runs past the eave; a ridge, valley, apron or eave line is not extended.
+
+**Laps are per category and named.** Only the ridge carries a trade allowance (5%). Hip,
+valley, barge, apron, box gutter and eave are quoted as the measured run with the allowance
+left separate and marked *not set*, because a blanket percentage would over-order a barge
+run in one piece. Every quantity carries a rule version (`ssp-sheet-length-1.0.0`,
+`ssp-flashing-1.0.0`) and the BOM keeps the base run, the lap and the ordered quantity apart.
+
+The **Sheet layout** tab shows the arithmetic per plane — run, overhang, run plus overhang,
+pitch, slope factor and sheet length — so a sheet length can be checked by hand.
+
+### Rounding and precision
+
+Geometry is integer millimetres throughout. Pitch is whole micro-degrees. The slope factor
+is the only rounded intermediate: it is held to a millionth, which is under 0.05 mm over a
+20 m slope. A hand calculation that uses the trade's three-decimal 1.155 therefore differs
+from the engine by under a millimetre on a 4 m run: the difference is in the factor's
+rounding, not in the method, and it is reported rather than hidden.
+
+### Assumptions and ambiguities
+
+- The default 50 mm overhang is a setting, shown on screen against every plane; it is never a
+  hidden constant. 0 mm is an accepted answer where the sheet finishes at the fascia.
+- Whether the fascia or the wall line is measured to is not recorded per plane. The overhang
+  is stated as a horizontal projection past the measured eave, which is what the geometry
+  uses.
+- A hip and a barge are extended past the eave; a valley is not. A valley that is intended to
+  run through to the gutter line needs its run corrected on the **Roof** tab, where flashing
+  runs are measured and recorded against their source.
+- Purlins, battens, insulation and fixings follow the product rules in the catalogue. A
+  missing rule produces an unverified line, never an invented quantity.
+- The Stramit manual figures are used as a cross-check, not as a fallback: on a roof the
+  manual's assumptions do not describe (unequal pitches, L shapes, skillions with hips), the
+  model's own geometry is the quantity and the manual figure is withheld.
+
 ## Aerial capture and AI analysis
 
 The job workspace has an **Aerial & AI** tab: load an aerial image (a file, or an imagery

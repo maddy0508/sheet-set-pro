@@ -1,4 +1,5 @@
 import type { GeometryRevision } from '@/domain/geometryRevision';
+import { DEFAULT_GUTTER_OVERHANG_MM } from '@/domain/overhang';
 import { isFall } from '@/domain/roof3d';
 import type {
   ActivityEvent,
@@ -126,6 +127,7 @@ export const TABLE_PLANS: { [K in CollectionKey]: TablePlan<K> } = {
       notes: entity.notes,
       source_type: entity.sourceType,
       profile_id: entity.profileId,
+      gutter_overhang_mm: entity.gutterOverhangMm,
       crs_epsg: entity.crsEpsg,
       operator_approved: entity.operatorApproved,
       operator_approved_at: entity.operatorApprovedAt,
@@ -143,6 +145,7 @@ export const TABLE_PLANS: { [K in CollectionKey]: TablePlan<K> } = {
       notes: text(row.notes),
       sourceType: text(row.source_type) as Job['sourceType'],
       profileId: textOrNull(row.profile_id),
+      gutterOverhangMm: intOrNull(row.gutter_overhang_mm) ?? DEFAULT_GUTTER_OVERHANG_MM,
       crsEpsg: intOrNull(row.crs_epsg),
       operatorApproved: bool(row.operator_approved),
       operatorApprovedAt: textOrNull(row.operator_approved_at),
@@ -167,6 +170,7 @@ export const TABLE_PLANS: { [K in CollectionKey]: TablePlan<K> } = {
       pitch_microdeg: entity.pitchMicrodeg,
       fall: entity.fall ?? 'south',
       ridge_width_mm: entity.ridgeWidthMm ?? null,
+      eave_overhang_mm: entity.eaveOverhangMm ?? null,
     }),
     fromRow: (row) => ({
       id: text(row.id),
@@ -179,6 +183,7 @@ export const TABLE_PLANS: { [K in CollectionKey]: TablePlan<K> } = {
       pitchMicrodeg: num(row.pitch_microdeg),
       fall: isFall(row.fall) ? row.fall : 'south',
       ridgeWidthMm: row.ridge_width_mm === null || row.ridge_width_mm === undefined ? null : num(row.ridge_width_mm),
+      eaveOverhangMm: row.eave_overhang_mm === null || row.eave_overhang_mm === undefined ? null : num(row.eave_overhang_mm),
     }),
   },
 

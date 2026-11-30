@@ -61,6 +61,12 @@ export type Job = {
   operatorApprovedAt: string | null;
   /** Fingerprint of the roof geometry the operator approved. */
   operatorApprovedFingerprint: string | null;
+  /**
+   * Gutter overhang for this job, in millimetres of horizontal projection. Sheets run past
+   * the eave by this much, so the sheeted area and sheet lengths include it. A plane can
+   * override it where an edge differs.
+   */
+  gutterOverhangMm: number;
   createdAt: string;
   updatedAt: string;
 };

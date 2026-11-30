@@ -93,7 +93,18 @@ export function JobWorkspace() {
     company: state.company,
   });
 
-  const tabProps = { job, planes, flashings, evidence, measurements, profile, computation, costing };
+  // The tabs see the planes the calculation ran on, so the plan, the 3D model and the
+  // numbers can never disagree about the overhang.
+  const tabProps = {
+    job,
+    planes: computation.planes,
+    flashings,
+    evidence,
+    measurements,
+    profile,
+    computation,
+    costing,
+  };
 
   const nextStep = (() => {
     if (planes.length === 0)
