@@ -182,7 +182,7 @@ export function Jobs() {
           />
         ) : (
           <div className="table-wrap">
-            <table className="data">
+            <table className="data stack">
               <thead>
                 <tr>
                   <th>Job</th>
@@ -212,17 +212,21 @@ export function Jobs() {
                         <span className="cell-strong">{job.title}</span>
                         <span className="cell-sub">{job.jobNumber}</span>
                       </td>
-                      <td>{customer?.name ?? <span className="faint">Deleted customer</span>}</td>
-                      <td className="num">{planes.length}</td>
-                      <td className="num">{computation.areaMm2 > 0 ? formatAreaM2(computation.areaMm2) : '—'}</td>
-                      <td className="num">
+                      <td data-label="Customer">{customer?.name ?? <span className="faint">Deleted customer</span>}</td>
+                      <td className="num" data-label="Planes">{planes.length}</td>
+                      <td className="num" data-label="Area">
+                        {computation.areaMm2 > 0 ? formatAreaM2(computation.areaMm2) : '—'}
+                      </td>
+                      <td className="num" data-label="Sheets">
                         {computation.layout.ok ? computation.layout.totalSheets : <span className="faint">—</span>}
                       </td>
-                      <td>
+                      <td data-label="Status">
                         <JobStatusBadge status={job.status} />
                       </td>
-                      <td>{job.sourceType === 'REAL' ? <span className="faint small">Real</span> : <SourceBadge source={job.sourceType} />}</td>
-                      <td className="small faint">
+                      <td data-label="Type">
+                        {job.sourceType === 'REAL' ? <span className="faint small">Real</span> : <SourceBadge source={job.sourceType} />}
+                      </td>
+                      <td className="small faint" data-label="Updated">
                         {new Date(job.updatedAt).toLocaleDateString('en-AU', { day: '2-digit', month: 'short' })}
                       </td>
                     </tr>

@@ -115,7 +115,7 @@ export function Customers() {
           />
         ) : (
           <div className="table-wrap">
-            <table className="data">
+            <table className="data stack">
               <thead>
                 <tr>
                   <th>Customer</th>
@@ -136,12 +136,12 @@ export function Customers() {
                         <span className="cell-strong">{customer.name}</span>
                         <span className="cell-sub">{customer.email || 'No email recorded'}</span>
                       </td>
-                      <td>{customer.contactName || '—'}</td>
-                      <td className="nums">{customer.phone || '—'}</td>
-                      <td className="small muted" style={{ maxWidth: 260 }}>
+                      <td data-label="Contact">{customer.contactName || '—'}</td>
+                      <td className="nums" data-label="Phone">{customer.phone || '—'}</td>
+                      <td className="small muted" data-label="Address" style={{ maxWidth: 260 }}>
                         {customer.address || '—'}
                       </td>
-                      <td>
+                      <td data-label="Jobs">
                         {jobCount > 0 ? (
                           <Link to={`/jobs?customer=${customer.id}`} className="small">
                             {jobCount} job{jobCount === 1 ? '' : 's'}
@@ -150,7 +150,7 @@ export function Customers() {
                           <span className="faint small">None</span>
                         )}
                       </td>
-                      <td>
+                      <td data-label="Type">
                         <SourceBadge source={customer.sourceType} />
                       </td>
                       <td className="actions">

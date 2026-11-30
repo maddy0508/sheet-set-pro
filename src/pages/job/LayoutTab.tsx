@@ -50,7 +50,7 @@ export function LayoutTab({ job, computation, profile }: JobTabProps) {
       ) : (
         <Card title="Sheet layout by plane" subtitle="Courses use effective cover width; segments respect maximum sheet length">
           <div className="table-wrap">
-            <table className="data">
+            <table className="data stack">
               <thead>
                 <tr>
                   <th>Plane</th>
@@ -66,12 +66,14 @@ export function LayoutTab({ job, computation, profile }: JobTabProps) {
                 {computation.layout.planes.map((plane) => (
                   <tr key={plane.ref}>
                     <td className="cell-strong">{plane.ref}</td>
-                    <td className="num">{plane.courses}</td>
-                    <td className="num">{plane.segmentsPerCourse}</td>
-                    <td className="mono">{plane.segments.map((segment) => `${segment.lengthMm}`).join(' + ')} mm</td>
-                    <td className="num">{plane.sheetCount}</td>
-                    <td className="num">{formatMm(plane.coveredWidthMm)}</td>
-                    <td className="num">{plane.overhangMm} mm</td>
+                    <td className="num" data-label="Courses">{plane.courses}</td>
+                    <td className="num" data-label="Segments">{plane.segmentsPerCourse}</td>
+                    <td className="mono" data-label="Cut lengths">
+                      {plane.segments.map((segment) => `${segment.lengthMm}`).join(' + ')} mm
+                    </td>
+                    <td className="num" data-label="Sheets">{plane.sheetCount}</td>
+                    <td className="num" data-label="Coverage">{formatMm(plane.coveredWidthMm)}</td>
+                    <td className="num" data-label="Cover overhang">{plane.overhangMm} mm</td>
                   </tr>
                 ))}
               </tbody>
@@ -94,7 +96,7 @@ export function LayoutTab({ job, computation, profile }: JobTabProps) {
         subtitle="Every figure the engine used, so the sheet length can be checked by hand"
       >
         <div className="table-wrap">
-          <table className="data">
+          <table className="data stack">
             <thead>
               <tr>
                 <th>Plane</th>
@@ -111,12 +113,24 @@ export function LayoutTab({ job, computation, profile }: JobTabProps) {
                 computation.layout.planes.map((plane) => (
                   <tr key={`basis-${plane.ref}`}>
                     <td className="cell-strong">{plane.ref}</td>
-                    <td className="num">{formatMm(plane.basis.runMm)}</td>
-                    <td className="num">{formatMm(plane.basis.overhangMm)}</td>
-                    <td className="num">{formatMm(plane.basis.adjustedRunMm)}</td>
-                    <td className="num">{microToDeg(plane.basis.pitchMicrodeg).toFixed(1)}°</td>
-                    <td className="num mono">{(plane.basis.slopeFactorMicro / 1_000_000).toFixed(4)}</td>
-                    <td className="num cell-strong">{formatMm(plane.basis.targetLengthMm)}</td>
+                    <td className="num" data-label="Run">
+                      {formatMm(plane.basis.runMm)}
+                    </td>
+                    <td className="num" data-label="Gutter overhang">
+                      {formatMm(plane.basis.overhangMm)}
+                    </td>
+                    <td className="num" data-label="Run + overhang">
+                      {formatMm(plane.basis.adjustedRunMm)}
+                    </td>
+                    <td className="num" data-label="Pitch">
+                      {microToDeg(plane.basis.pitchMicrodeg).toFixed(1)}°
+                    </td>
+                    <td className="num mono" data-label="Slope factor">
+                      {(plane.basis.slopeFactorMicro / 1_000_000).toFixed(4)}
+                    </td>
+                    <td className="num cell-strong" data-label="Sheet length">
+                      {formatMm(plane.basis.targetLengthMm)}
+                    </td>
                   </tr>
                 ))
               ) : (
@@ -144,7 +158,7 @@ export function LayoutTab({ job, computation, profile }: JobTabProps) {
             <div className="small muted">No snapshot recorded for this job yet.</div>
           ) : (
             <div className="table-wrap">
-              <table className="data">
+              <table className="data stack">
                 <thead>
                   <tr>
                     <th>When</th>
@@ -156,16 +170,16 @@ export function LayoutTab({ job, computation, profile }: JobTabProps) {
                 <tbody>
                   {snapshots.slice(0, 6).map((snapshot) => (
                     <tr key={snapshot.id}>
-                      <td className="small">
+                      <td className="small" data-label="When">
                         {new Date(snapshot.createdAt).toLocaleString('en-AU', { day: '2-digit', month: 'short', hour: '2-digit', minute: '2-digit' })}
                       </td>
-                      <td className="num">{snapshot.totalSheets}</td>
-                      <td>
+                      <td className="num" data-label="Sheets">{snapshot.totalSheets}</td>
+                      <td data-label="Authority">
                         <Badge tone={snapshot.isAuthoritative ? 'ok' : 'neutral'}>
                           {snapshot.isAuthoritative ? 'Server' : 'Draft'}
                         </Badge>
                       </td>
-                      <td className="mono">{snapshot.outputFingerprint.slice(0, 10)}</td>
+                      <td className="mono" data-label="Fingerprint">{snapshot.outputFingerprint.slice(0, 10)}</td>
                     </tr>
                   ))}
                 </tbody>

@@ -1544,6 +1544,24 @@ tr.row-clickable {
     text-transform: uppercase;
     color: var(--text-faint);
   }
+  table.data.stack td {
+    overflow-wrap: anywhere;
+  }
+  table.data.stack td[data-label] {
+    max-width: 100%;
+  }
+  table.data.stack td.actions {
+    text-align: left;
+    white-space: normal;
+    padding-top: 8px;
+  }
+  table.data.stack td.actions .btn + .btn {
+    margin-left: 8px;
+  }
+  /* The chevron only pointed along a wide row; the whole stacked block is the tap target. */
+  table.data.stack td.chevron {
+    display: none;
+  }
   .grid-2,
   .grid-3 {
     grid-template-columns: minmax(0, 1fr);

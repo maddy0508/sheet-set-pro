@@ -284,7 +284,7 @@ export function RoofTab({ job, planes, flashings, computation }: JobTabProps) {
             </div>
           ) : (
             <div className="table-wrap">
-              <table className="data">
+              <table className="data stack">
                 <thead>
                   <tr>
                     <th>Ref</th>
@@ -307,13 +307,13 @@ export function RoofTab({ job, planes, flashings, computation }: JobTabProps) {
                       style={selectedId === plane.id ? { background: 'rgba(53,208,228,0.06)' } : undefined}
                     >
                       <td className="cell-strong">{plane.ref}</td>
-                      <td className="num">{plane.widthMm} mm</td>
-                      <td className="num">{plane.lengthMm} mm</td>
-                      <td className="num">{microToDeg(plane.pitchMicrodeg).toFixed(1)}°</td>
-                      <td>{plane.fall ?? 'south'}</td>
-                      <td className="num">{formatMm(plane.ridgeWidthMm ?? plane.widthMm)}</td>
-                      <td className="num">{planeOverhangMm(plane)} mm</td>
-                      <td className="num">{formatAreaM2(planeAreaMm2(plane))}</td>
+                      <td className="num" data-label="Width">{plane.widthMm} mm</td>
+                      <td className="num" data-label="Slope length">{plane.lengthMm} mm</td>
+                      <td className="num" data-label="Pitch">{microToDeg(plane.pitchMicrodeg).toFixed(1)}°</td>
+                      <td data-label="Falls">{plane.fall ?? 'south'}</td>
+                      <td className="num" data-label="Ridge">{formatMm(plane.ridgeWidthMm ?? plane.widthMm)}</td>
+                      <td className="num" data-label="Overhang">{planeOverhangMm(plane)} mm</td>
+                      <td className="num" data-label="Area">{formatAreaM2(planeAreaMm2(plane))}</td>
                       <td className="actions">
                         <button
                           type="button"
@@ -383,7 +383,7 @@ export function RoofTab({ job, planes, flashings, computation }: JobTabProps) {
             </div>
           ) : (
             <div className="table-wrap">
-              <table className="data">
+              <table className="data stack">
                 <thead>
                   <tr>
                     <th>Type</th>
@@ -400,16 +400,16 @@ export function RoofTab({ job, planes, flashings, computation }: JobTabProps) {
                     return (
                     <tr key={flashing.id} title={quantity.note}>
                       <td className="cell-strong">{labelForFlashing(flashing.kind)}</td>
-                      <td className="num">{formatMm(quantity.baseMm)}</td>
-                      <td className="num">
+                      <td className="num" data-label="Run">{formatMm(quantity.baseMm)}</td>
+                      <td className="num" data-label="Lap">
                         {quantity.allowanceBp === null ? (
                           <span className="faint small">not set</span>
                         ) : (
                           `${formatMm(quantity.lapMm)} (${(quantity.allowanceBp / 100).toFixed(1)}%)`
                         )}
                       </td>
-                      <td className="num cell-strong">{formatMm(quantity.totalMm)}</td>
-                      <td>
+                      <td className="num cell-strong" data-label="Order">{formatMm(quantity.totalMm)}</td>
+                      <td data-label="Source">
                         <Badge tone={flashing.source === 'DERIVED' ? 'info' : 'neutral'}>
                           {flashing.source === 'DERIVED' ? 'Derived' : 'Measured'}
                         </Badge>

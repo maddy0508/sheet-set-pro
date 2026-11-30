@@ -172,7 +172,7 @@ export function MeasureTab({ job, evidence, measurements, computation }: JobTabP
             />
           ) : (
             <div className="table-wrap">
-              <table className="data">
+              <table className="data stack">
                 <thead>
                   <tr>
                     <th>Measurement</th>
@@ -192,14 +192,16 @@ export function MeasureTab({ job, evidence, measurements, computation }: JobTabP
                           <span className="cell-strong">{measurement.label}</span>
                           <span className="cell-sub">{measurement.kind.replace(/_/g, ' ')}</span>
                         </td>
-                        <td className="num">{formatMm(measurement.valueMm)}</td>
-                        <td className="num">{measurement.toleranceMm === null ? <span className="faint">—</span> : `±${measurement.toleranceMm} mm`}</td>
-                        <td>
+                        <td className="num" data-label="Value">{formatMm(measurement.valueMm)}</td>
+                        <td className="num" data-label="Tolerance">
+                          {measurement.toleranceMm === null ? <span className="faint">—</span> : `±${measurement.toleranceMm} mm`}
+                        </td>
+                        <td data-label="Grade">
                           <Badge tone={measurement.grade === 'ORDER_GRADE' ? 'ok' : 'neutral'}>
                             {measurement.grade === 'ORDER_GRADE' ? 'Order' : 'Estimate'}
                           </Badge>
                         </td>
-                        <td className="small">
+                        <td className="small" data-label="Evidence">
                           {source ? (
                             <>
                               {SOURCE_KINDS.find((k) => k.value === source.sourceKind)?.label ?? source.sourceKind}
@@ -232,7 +234,7 @@ export function MeasureTab({ job, evidence, measurements, computation }: JobTabP
             <EmptyState title="No evidence attached" description="A measurement without evidence cannot exceed estimate grade." />
           ) : (
             <div className="table-wrap">
-              <table className="data">
+              <table className="data stack">
                 <thead>
                   <tr>
                     <th>Source</th>
@@ -246,14 +248,14 @@ export function MeasureTab({ job, evidence, measurements, computation }: JobTabP
                   {evidence.map((record) => (
                     <tr key={record.id}>
                       <td className="cell-strong">{SOURCE_KINDS.find((k) => k.value === record.sourceKind)?.label ?? record.sourceKind}</td>
-                      <td className="small muted" style={{ maxWidth: 280 }}>
+                      <td className="small muted" data-label="Note" style={{ maxWidth: 280 }}>
                         {record.note}
                       </td>
-                      <td className="num">
+                      <td className="num" data-label="Accuracy">
                         {record.accuracyClaimMm === null ? <span className="faint">Not stated</span> : `±${record.accuracyClaimMm} mm`}
                       </td>
-                      <td className="small faint">{record.accuracyBasis.replace(/_/g, ' ')}</td>
-                      <td>
+                      <td className="small faint" data-label="Basis">{record.accuracyBasis.replace(/_/g, ' ')}</td>
+                      <td data-label="State">
                         {record.sourceKind === 'lidar' || record.sourceKind === 'ar_depth' ? (
                           <span className="small faint" data-testid="scan-status">
                             {describeScanRecord(record)}
@@ -275,7 +277,7 @@ export function MeasureTab({ job, evidence, measurements, computation }: JobTabP
         {superseded.length > 0 && (
           <Card title="Superseded measurements" subtitle="Retained for history" tight>
             <div className="table-wrap">
-              <table className="data">
+              <table className="data stack">
                 <thead>
                   <tr>
                     <th>Measurement</th>
@@ -287,8 +289,8 @@ export function MeasureTab({ job, evidence, measurements, computation }: JobTabP
                   {superseded.map((measurement) => (
                     <tr key={measurement.id} style={{ opacity: 0.62 }}>
                       <td>{measurement.label}</td>
-                      <td className="num">{formatMm(measurement.valueMm)}</td>
-                      <td>
+                      <td className="num" data-label="Value">{formatMm(measurement.valueMm)}</td>
+                      <td data-label="Grade">
                         <Badge tone="neutral">Superseded</Badge>
                       </td>
                     </tr>
