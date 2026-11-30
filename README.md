@@ -1,7 +1,6 @@
 # Sheet Set Pro
 
-Roofing measurement, sheet layout, material calculation and quoting for **Mitchell's Metal Roofing**
-(Bendigo, Victoria).
+Roofing measurement, sheet layout, material calculation and quoting.
 
 This build is the application itself: customer and job management, roof capture, geometry checks,
 deterministic sheet layout, bill of materials, estimates, quotes, invoices and payment records.
