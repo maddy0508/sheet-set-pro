@@ -212,6 +212,7 @@ select public.save_workspace(
   null,
   jsonb_build_object('catalogue_profiles', jsonb_build_array(jsonb_build_object(
     'id', 'cat-detail-1',
+    'business_id', '00000000-0000-4000-8000-000000000001',
     'manufacturer', 'Example Roofing Pty Ltd',
     'name', 'Detail Test 0.42',
     'category', 'Roofing sheet',
@@ -256,6 +257,7 @@ select public.save_workspace(
   null,
   jsonb_build_object('catalogue_profiles', jsonb_build_array(jsonb_build_object(
     'id', 'cat-detail-1',
+    'business_id', '00000000-0000-4000-8000-000000000001',
     'manufacturer', 'Example Roofing Pty Ltd',
     'material', 'Steel',
     'name', 'Detail Test 0.42 (renamed)'
