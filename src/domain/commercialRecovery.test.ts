@@ -187,6 +187,33 @@ describe('showing the operator the difference', () => {
     expect(diff.totals.gstDeltaCents).toBe(diff.totals.after.gstCents);
   });
 
+  it('does not claim a GST change when only the unrecorded rate differs', () => {
+    const before = proposal();
+    // The estimate recorded that nothing was charged, never the rate. The setting has one now.
+    const same: CurrentPricing = {
+      ...pricing,
+      lines: before.lines.map((line) => ({ ...line })),
+      labourCents: before.labourCents,
+      gstApplied: false,
+      gstRateBp: 1000,
+    };
+    const diff = diffProposals(before, rederiveProposal(before, same, 'current-prices'));
+    expect(diff.gst.beforeRateKnown).toBe(false);
+    expect(diff.gst.changed).toBe(false);
+    expect(diff.changed).toBe(false);
+  });
+
+  it('compares the rate a draft quote actually recorded', () => {
+    const before = proposalFromQuote(quote('draft'))!;
+    const after = rederiveProposal(before, { ...pricing, gstRateBp: 1200 }, 'current-prices');
+    expect(diffProposals(before, after).gst).toMatchObject({
+      beforeRateBp: 1000,
+      afterRateBp: 1200,
+      beforeRateKnown: true,
+      changed: true,
+    });
+  });
+
   it('says so when nothing changed, so a rebuild is not mistaken for a repricing', () => {
     const before = proposal();
     const same: CurrentPricing = {

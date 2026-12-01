@@ -31,6 +31,8 @@ export type CommercialProposal = {
   labourCents: number;
   gstApplied: boolean;
   gstRateBp: number;
+  /** Estimates record whether GST was charged, not the rate it was charged at. */
+  gstRateKnown: boolean;
   totals: DocumentTotals;
 };
 
@@ -51,6 +53,7 @@ export function proposalFromEstimate(estimate: Estimate): CommercialProposal {
     labourCents: estimate.labourCents,
     gstApplied: estimate.totals.gstCents > 0,
     gstRateBp: 0,
+    gstRateKnown: false,
     totals: estimate.totals,
   };
 }
@@ -70,6 +73,7 @@ export function proposalFromQuote(quote: Quote): CommercialProposal | null {
     labourCents: 0,
     gstApplied: quote.gstApplied,
     gstRateBp: quote.gstRateBp,
+    gstRateKnown: true,
     totals: quote.totals,
   };
 }
@@ -179,7 +183,14 @@ export type CommercialDiff = {
     gstDeltaCents: number;
     totalDeltaCents: number;
   };
-  gst: { beforeApplied: boolean; afterApplied: boolean; beforeRateBp: number; afterRateBp: number; changed: boolean };
+  gst: {
+    beforeApplied: boolean;
+    afterApplied: boolean;
+    beforeRateBp: number;
+    afterRateBp: number;
+    beforeRateKnown: boolean;
+    changed: boolean;
+  };
   changed: boolean;
   blockers: string[];
 };
@@ -232,7 +243,7 @@ export function diffProposals(
     before.labourCents !== after.labourCents ||
     before.totals.totalCents !== after.totals.totalCents ||
     before.gstApplied !== after.gstApplied ||
-    before.gstRateBp !== after.gstRateBp;
+    (before.gstRateKnown && before.gstRateBp !== after.gstRateBp);
 
   return {
     before,
@@ -251,7 +262,10 @@ export function diffProposals(
       afterApplied: after.gstApplied,
       beforeRateBp: before.gstRateBp,
       afterRateBp: after.gstRateBp,
-      changed: before.gstApplied !== after.gstApplied || before.gstRateBp !== after.gstRateBp,
+      beforeRateKnown: before.gstRateKnown,
+      changed:
+        before.gstApplied !== after.gstApplied ||
+        (before.gstRateKnown && before.gstRateBp !== after.gstRateBp),
     },
     changed,
     blockers,

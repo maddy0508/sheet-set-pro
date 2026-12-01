@@ -106,7 +106,12 @@ export function RedriveDialog({
         {diff.gst.changed && (
           <Notice tone="warn" icon={<IconAlert />}>
             GST treatment changed since this draft was priced:{' '}
-            {diff.gst.beforeApplied ? `${(diff.gst.beforeRateBp / 100).toFixed(2)}% applied` : 'not applied'} →{' '}
+            {diff.gst.beforeApplied
+              ? diff.gst.beforeRateKnown
+                ? `${(diff.gst.beforeRateBp / 100).toFixed(2)}% applied`
+                : 'applied'
+              : 'not applied'}{' '}
+            →{' '}
             {diff.gst.afterApplied ? `${(diff.gst.afterRateBp / 100).toFixed(2)}% applied` : 'not applied'}.
           </Notice>
         )}

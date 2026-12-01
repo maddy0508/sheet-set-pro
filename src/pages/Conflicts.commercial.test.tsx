@@ -190,6 +190,8 @@ describe('re-deriving a refused draft on the conflicts page', () => {
     const dialog = screen.getByRole('dialog');
     expect(within(dialog).getByText(/Re-derive this draft/)).toBeTruthy();
     expect(within(dialog).getAllByText(/Quantity changed/).length).toBeGreaterThan(0);
+    // The draft recorded that no GST was charged, never a rate; a rate in Settings now is not a change.
+    expect(within(dialog).queryByText(/GST treatment changed/)).toBeNull();
     expect(within(dialog).getByText(/Labour/)).toBeTruthy();
     expect(within(dialog).getByText(/Subtotal/)).toBeTruthy();
     expect(within(dialog).getByText(/Total/)).toBeTruthy();
