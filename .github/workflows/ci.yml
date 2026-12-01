@@ -10,8 +10,9 @@
 name: CI
 
 on:
+  # Every pull request is checked, whatever branch it targets: a stacked pull request is still
+  # going to be merged, and its checks are the evidence that it can be.
   pull_request:
-    branches: [main]
   push:
     branches: [main]
   workflow_dispatch:
@@ -108,6 +109,26 @@ jobs:
       - name: Controller unit tests
         working-directory: repo
         run: python3 -m unittest discover -s automation/openhands-sheet-set-pro-controller/tests -t automation/openhands-sheet-set-pro-controller -v
+
+  ai-service:
+    name: ai service tests
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      # Standard library only: the geometry and contract tests need no model weights and
+      # no pip install, so this job cannot fail on a network blip.
+      - name: Fetch the commit
+        run: |
+          git init --quiet repo
+          cd repo
+          git remote add origin "https://x-access-token:${{ github.token }}@github.com/${{ github.repository }}.git"
+          git fetch --quiet --depth 1 origin "${{ github.event.pull_request.head.sha || github.sha }}"
+          git checkout --quiet FETCH_HEAD
+      - name: Show the interpreter
+        run: python3 --version
+      - name: Geometry and contract tests
+        working-directory: repo
+        run: python3 -m unittest discover -s ai-service/tests -t ai-service -v
 
   database:
     name: database integrity

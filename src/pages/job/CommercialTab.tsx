@@ -1,9 +1,12 @@
 import { useMemo, useState } from 'react';
 import { useStore } from '@/data/store';
+import { isOrderGrade } from '@/domain/catalogue';
 import { applyMargin, computeTotals, repriceLineStructure } from '@/domain/pricing';
 import { formatAreaM2, formatCents, MM_PER_M } from '@/domain/units';
 import type { DocLine, Quote } from '@/data/types';
 import { Badge, Card, Field, Modal, Notice, Stat, UnitInput } from '@/ui';
+import { BrandLogo } from '@/ui/BrandLogo';
+import { DocPreview } from '@/ui/DocPreview';
 import { IconAlert, IconCheck, IconDoc } from '@/ui/icons';
 import { quoteDocument } from '@/lib/document';
 import { downloadPdf } from '@/lib/pdf';
@@ -71,7 +74,7 @@ export function CommercialTab({ job, planes, computation, profile }: JobTabProps
   const sellSubtotal = allTotals.subtotalCents;
   const gstCents = allTotals.gstCents;
 
-  const catalogueVerified = profile?.verificationState === 'VERIFIED';
+  const catalogueVerified = profile ? isOrderGrade(profile) : false;
   const quoteBlocker = computation.approval.state === 'CURRENT' ? null : computation.approval.reason;
   const saveQuotePdf = (quoteId: string) => {
     const quote = quotes.find((candidate) => candidate.id === quoteId);
@@ -157,7 +160,7 @@ export function CommercialTab({ job, planes, computation, profile }: JobTabProps
             </div>
           ) : (
             <div className="table-wrap">
-              <table className="data">
+              <table className="data stack">
                 <thead>
                   <tr>
                     <th>Item</th>
@@ -173,11 +176,11 @@ export function CommercialTab({ job, planes, computation, profile }: JobTabProps
                         <span className="cell-strong">{line.description}</span>
                         {line.isPlaceholder && <span className="cell-sub">Unverified specification</span>}
                       </td>
-                      <td className="num">
+                      <td className="num" data-label="Qty">
                         {(line.qtyMicro / 1_000_000).toLocaleString('en-AU', { maximumFractionDigits: 2 })} {line.unit}
                       </td>
-                      <td className="num">{formatCents(line.unitPriceCents)}</td>
-                      <td className="num">{formatCents(allTotals.lineAmountsCents[index])}</td>
+                      <td className="num" data-label="Rate">{formatCents(line.unitPriceCents)}</td>
+                      <td className="num" data-label="Amount">{formatCents(allTotals.lineAmountsCents[index])}</td>
                     </tr>
                   ))}
                 </tbody>
@@ -418,9 +421,11 @@ export function CommercialTab({ job, planes, computation, profile }: JobTabProps
         }
       >
         {previewDoc && (
+          <DocPreview>
           <div className="doc-preview">
             <div className="doc-head">
               <div>
+                <BrandLogo src={previewDoc.business.logoDataUrl} />
                 <h2>{previewDoc.business.name}</h2>
                 <div className="small" style={{ marginTop: 4, color: '#4d5c69' }}>
                   {previewDoc.business.detail.map((line) => (
@@ -498,6 +503,7 @@ export function CommercialTab({ job, planes, computation, profile }: JobTabProps
               Document fingerprint {previewDoc.fingerprint || 'draft, not issued'}.
             </div>
           </div>
+          </DocPreview>
         )}
       </Modal>
     </div>

@@ -71,10 +71,11 @@ export function jobCosting(params: {
     .reduce((sum, allocation) => sum + allocation.amountCents, 0);
   result.outstandingCents = result.invoicedCents - result.receivedCents;
 
-  if (result.totalCostCents !== null) {
+  // Profit is measured against invoiced revenue. With nothing invoiced there is no revenue yet,
+  // so a cost figure alone would read as a loss the job has not made.
+  if (result.totalCostCents !== null && result.revenueCents > 0) {
     result.profitCents = result.revenueCents - result.totalCostCents;
-    result.marginBp =
-      result.revenueCents === 0 ? null : Math.round((result.profitCents * 10_000) / result.revenueCents);
+    result.marginBp = Math.round((result.profitCents * 10_000) / result.revenueCents);
   }
 
   if (bomLines.length === 0) result.caveats.push('No bill of materials yet, so cost is not costed.');

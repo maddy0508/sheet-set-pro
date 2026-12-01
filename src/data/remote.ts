@@ -1,5 +1,7 @@
 import { describeError, requireSupabase } from '@/lib/supabase';
 import { COLLECTION_ORDER, TABLE_PLANS, companyFromRow, companyToRow, diffState } from './persistence';
+import type { SavePayload } from './offline';
+import type { ServerState, ServerRevision } from './conflicts';
 import type { AppState } from './types';
 
 type Row = Record<string, unknown>;
@@ -88,12 +90,14 @@ export async function loadWorkspace(): Promise<AppState> {
     evidence: [],
     measurements: [],
     catalogue: [],
+    catalogueRevisions: [],
     estimates: [],
     quotes: [],
     invoices: [],
     payments: [],
     allocations: [],
     snapshots: [],
+    geometryRevisions: [],
     activity: [],
   } as AppState;
 
@@ -113,9 +117,17 @@ export async function loadWorkspace(): Promise<AppState> {
  * was saved; a rejection here is a real failure, never something to swallow.
  */
 export async function persistStateChange(previous: AppState, next: AppState): Promise<void> {
-  const client = requireSupabase();
-  const businessId = next.company.id;
+  const payload = buildSavePayload(previous, next);
+  if (!payload) return;
+  await sendSavePayload(payload);
+}
 
+/**
+ * Turns two states into the payload the database function expects, or null when
+ * nothing changed. The same payload is what the offline queue stores and replays.
+ */
+export function buildSavePayload(previous: AppState, next: AppState): SavePayload | null {
+  const businessId = next.company.id;
   const businessChanged = JSON.stringify(previous.company) !== JSON.stringify(next.company);
   const changes = diffState(previous, next, businessId);
 
@@ -127,23 +139,105 @@ export async function persistStateChange(previous: AppState, next: AppState): Pr
     if (change.deletes.length > 0) deletes[change.table] = change.deletes;
   }
 
-  if (!businessChanged && Object.keys(upserts).length === 0 && Object.keys(deletes).length === 0) return;
+  if (!businessChanged && Object.keys(upserts).length === 0 && Object.keys(deletes).length === 0) return null;
 
+  return {
+    businessId,
+    business: businessChanged ? companyToRow(next.company) : null,
+    upserts,
+    deletes,
+  };
+}
+
+/**
+ * A refused save, with the database's SQLSTATE kept.
+ *
+ * The message alone cannot tell a lost connection from a revision the server already holds; the
+ * classification that decides whether to retry, keep or drop a change needs the code.
+ */
+export class SaveRequestError extends Error {
+  readonly code: string | null;
+  readonly details: string | null;
+  readonly hint: string | null;
+  readonly tables: string[];
+
+  constructor(message: string, error: unknown, tables: string[]) {
+    super(message);
+    this.name = 'SaveRequestError';
+    const record = (error ?? {}) as { code?: unknown; details?: unknown; hint?: unknown };
+    this.code = typeof record.code === 'string' ? record.code : null;
+    this.details = typeof record.details === 'string' ? record.details : null;
+    this.hint = typeof record.hint === 'string' ? record.hint : null;
+    this.tables = tables;
+  }
+}
+
+export async function sendSavePayload(payload: SavePayload): Promise<void> {
+  const client = requireSupabase();
   const { error } = await client.rpc('save_workspace', {
-    p_business_id: businessId,
-    p_business: businessChanged ? companyToRow(next.company) : null,
-    p_upserts: upserts,
-    p_deletes: deletes,
+    p_business_id: payload.businessId,
+    p_business: payload.business,
+    p_upserts: payload.upserts,
+    p_deletes: payload.deletes,
   });
 
   if (error) {
     // Name the parts of the save so a refusal points at the records it was writing;
     // the database's own message says why.
     const scope = [
-      ...(businessChanged ? ['business settings'] : []),
-      ...Object.keys(upserts),
-      ...Object.keys(deletes),
+      ...(payload.business ? ['business settings'] : []),
+      ...Object.keys(payload.upserts),
+      ...Object.keys(payload.deletes),
     ];
-    return fail(`Saving the workspace (${scope.join(', ')})`, error);
+    throw new SaveRequestError(`Saving the workspace (${scope.join(', ')}): ${describeError(error)}`, error, scope);
   }
+}
+
+/**
+ * What the database holds for one job's roof right now.
+ *
+ * Read when a refused change is kept, so the operator can compare the two versions even if the
+ * server's roof changes again afterwards: the snapshot travels with the conflict record.
+ */
+export async function readJobServerState(jobId: string): Promise<ServerState> {
+  const client = requireSupabase();
+
+  const job = await client
+    .from('jobs')
+    .select('id, status, operator_approved_revision_id')
+    .eq('id', jobId)
+    .maybeSingle();
+  if (job.error) return fail('Reading the job', job.error);
+
+  const revisions = await client
+    .from('roof_geometry_revisions')
+    .select('id, revision, state, fingerprint, metrics, created_at, accepted_at')
+    .eq('job_id', jobId)
+    .order('revision', { ascending: false })
+    .limit(20);
+  if (revisions.error) return fail('Reading the roof revisions', revisions.error);
+
+  const rows = (revisions.data ?? []) as Record<string, unknown>[];
+  const summary: ServerRevision[] = rows.map((row) => {
+    const metrics = (row.metrics ?? {}) as { planeCount?: unknown; slopeAreaMm2?: unknown };
+    return {
+      id: String(row.id),
+      revision: Number(row.revision),
+      state: String(row.state) as ServerRevision['state'],
+      fingerprint: String(row.fingerprint ?? ''),
+      planeCount: typeof metrics.planeCount === 'number' ? metrics.planeCount : null,
+      slopeAreaMm2: typeof metrics.slopeAreaMm2 === 'number' ? metrics.slopeAreaMm2 : null,
+      createdAt: String(row.created_at ?? ''),
+      acceptedAt: typeof row.accepted_at === 'string' ? row.accepted_at : null,
+    };
+  });
+
+  const jobRow = (job.data ?? {}) as Record<string, unknown>;
+  return {
+    readAt: new Date().toISOString(),
+    jobStatus: typeof jobRow.status === 'string' ? jobRow.status : null,
+    acceptedRevisionId:
+      typeof jobRow.operator_approved_revision_id === 'string' ? jobRow.operator_approved_revision_id : null,
+    revisions: summary,
+  };
 }

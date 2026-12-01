@@ -32,7 +32,7 @@ declare
 begin
   v_result := public.save_workspace(
     '00000000-0000-4000-8000-000000000001',
-    '{"id":"00000000-0000-4000-8000-000000000001","display_name":"Atomic Test Roofing","abn":"12345678901"}'::jsonb,
+    '{"id":"00000000-0000-4000-8000-000000000001","display_name":"Atomic Test Roofing","abn":"12345678901","website":"https://atomic.example.invalid","logo_data_url":"data:image/png;base64,iVBORw0KGgo="}'::jsonb,
     $j${
       "customers": [{
         "id": "c0000000-0000-4000-8000-000000000001",
@@ -54,6 +54,9 @@ begin
         "notes": "",
         "source_type": "TEST",
         "profile_id": null, "crs_epsg": null, "operator_approved": false,
+        "gutter_overhang_mm": 75,
+        "colour": "Monument",
+        "required_by": "2026-12-05",
         "created_at": "2026-11-27T00:00:00.000Z",
         "updated_at": "2026-11-27T00:00:00.000Z"
       }],
@@ -63,7 +66,7 @@ begin
         "job_id": "d0000000-0000-4000-8000-000000000001",
         "ref": "P1", "x_mm": 0, "y_mm": 0,
         "width_mm": 6000, "length_mm": 3600, "pitch_microdeg": 22500000,
-        "fall": "west", "ridge_width_mm": 4200
+        "fall": "west", "ridge_width_mm": 4200, "eave_overhang_mm": 100
       }],
       "flashings": [{
         "id": "f0000000-0000-4000-8000-000000000001",
@@ -95,10 +98,89 @@ select tests.expect_count(
 );
 
 select tests.expect_count(
+  'a plane keeps its own eave overhang',
+  $q$select 1 from public.roof_planes
+      where id = 'e0000000-0000-4000-8000-000000000001'
+        and eave_overhang_mm = 100$q$,
+  1
+);
+
+select tests.expect_count(
+  'a job keeps its gutter overhang',
+  $q$select 1 from public.jobs
+      where id = 'd0000000-0000-4000-8000-000000000001'
+        and gutter_overhang_mm = 75$q$,
+  1
+);
+
+select tests.expect_count(
+  'a job keeps the colour and the date it was told',
+  $q$select 1 from public.jobs
+      where id = 'd0000000-0000-4000-8000-000000000001'
+        and colour = 'Monument' and required_by = date '2026-12-05'$q$,
+  1
+);
+
+select tests.expect_error(
+  'a colour longer than the column allows is refused, not truncated',
+  $q$update public.jobs
+        set colour = repeat('x', 61)
+      where id = 'd0000000-0000-4000-8000-000000000001'$q$,
+  'violates check constraint'
+);
+
+insert into public.jobs (id, business_id, customer_id, job_number, title, source_type)
+values (
+  'd0000000-0000-4000-8000-000000000099',
+  '00000000-0000-4000-8000-000000000001',
+  'c0000000-0000-4000-8000-000000000001',
+  'J-3099', 'Job with nothing recorded', 'TEST'
+)
+on conflict (id) do nothing;
+
+select tests.expect_count(
+  'a job with no colour or date stores NULL rather than a guess',
+  $q$select 1 from public.jobs
+      where id = 'd0000000-0000-4000-8000-000000000099'
+        and colour is null and required_by is null$q$,
+  1
+);
+
+select tests.expect_count(
   'a successful save writes the business settings',
   $q$select 1 from public.businesses
       where id = '00000000-0000-4000-8000-000000000001'
         and display_name = 'Atomic Test Roofing' and abn = '12345678901'$q$,
+  1
+);
+
+select tests.expect_count(
+  'a successful save writes the website and the logo',
+  $q$select 1 from public.businesses
+      where id = '00000000-0000-4000-8000-000000000001'
+        and website = 'https://atomic.example.invalid'
+        and logo_data_url = 'data:image/png;base64,iVBORw0KGgo='$q$,
+  1
+);
+
+-- A save that does not mention the website or the logo leaves them as they are, so an older
+-- client cannot wipe details it does not know about.
+do $$
+begin
+  perform public.save_workspace(
+    '00000000-0000-4000-8000-000000000001',
+    '{"display_name":"Atomic Test Roofing"}'::jsonb,
+    '{}'::jsonb,
+    '{}'::jsonb
+  );
+end $$;
+
+select tests.expect_count(
+  'a save that omits the website and logo keeps the stored ones',
+  $q$select 1 from public.businesses
+      where id = '00000000-0000-4000-8000-000000000001'
+        and website = 'https://atomic.example.invalid'
+        and logo_data_url = 'data:image/png;base64,iVBORw0KGgo='$q$,
   1
 );
 
@@ -137,6 +219,98 @@ select tests.expect_count(
   1
 );
 
+-- Geometry revisions travel through the same save ---------------------------
+do $$
+declare
+  v_result jsonb;
+begin
+  v_result := public.save_workspace(
+    '00000000-0000-4000-8000-000000000001',
+    null,
+    $j${
+      "roof_geometry_revisions": [{
+        "id": "ab000000-0000-4000-8000-000000000001",
+        "business_id": "00000000-0000-4000-8000-000000000001",
+        "job_id": "d0000000-0000-4000-8000-000000000001",
+        "revision": 1,
+        "state": "DRAFT",
+        "outline": [{"xMm":0,"yMm":0},{"xMm":6000,"yMm":0},{"xMm":6000,"yMm":4000},{"xMm":0,"yMm":4000}],
+        "planes": [{"id":"P1","boundary":[{"xMm":0,"yMm":0},{"xMm":6000,"yMm":0},{"xMm":6000,"yMm":4000},{"xMm":0,"yMm":4000}],"pitchMicrodeg":22500000,"fall":"south","source":"OPERATOR","uncertain":false}],
+        "features": [],
+        "metrics": {"outlineAreaMm2": 24000000},
+        "readiness": {"state": "READY", "blocking": [], "warnings": []},
+        "provenance": {"kind": "manual", "georeferencing": "none", "aiModels": []},
+        "ai_proposal": null,
+        "operator_edits": 2,
+        "fingerprint": "fp-geo-save",
+        "created_at": "2026-11-28T00:00:00.000Z",
+        "accepted_at": null,
+        "superseded_by_id": null
+      }]
+    }$j$::jsonb,
+    '{}'::jsonb
+  );
+
+  perform tests.record(
+    'a save writes a geometry revision',
+    v_result -> 'upserted' ->> 'roof_geometry_revisions' = '1',
+    v_result::text
+  );
+end
+$$;
+
+select tests.expect_count(
+  'the saved geometry revision keeps its outline, planes and provenance',
+  $q$select 1 from public.roof_geometry_revisions
+      where id = 'ab000000-0000-4000-8000-000000000001'
+        and jsonb_array_length(outline) = 4
+        and jsonb_array_length(planes) = 1
+        and provenance ->> 'kind' = 'manual'
+        and operator_edits = 2
+        and fingerprint = 'fp-geo-save'$q$,
+  1
+);
+
+update public.roof_geometry_revisions
+   set state = 'ACCEPTED', accepted_at = now()
+ where id = 'ab000000-0000-4000-8000-000000000001';
+
+select tests.expect_error(
+  'a save cannot rewrite the geometry of an accepted revision',
+  $q$select public.save_workspace(
+    '00000000-0000-4000-8000-000000000001',
+    null,
+    $j${
+      "roof_geometry_revisions": [{
+        "id": "ab000000-0000-4000-8000-000000000001",
+        "business_id": "00000000-0000-4000-8000-000000000001",
+        "job_id": "d0000000-0000-4000-8000-000000000001",
+        "revision": 1,
+        "state": "ACCEPTED",
+        "accepted_at": "2026-11-28T00:00:00.000Z",
+        "outline": [],
+        "planes": [],
+        "features": [],
+        "metrics": {},
+        "readiness": {},
+        "provenance": {"kind": "manual"},
+        "fingerprint": "fp-geo-rewritten"
+      }]
+    }$j$::jsonb,
+    '{}'::jsonb
+  )$q$,
+  'cannot be edited'
+);
+
+select tests.expect_count(
+  'the accepted revision still holds the geometry it was accepted with',
+  $q$select 1 from public.roof_geometry_revisions
+      where id = 'ab000000-0000-4000-8000-000000000001'
+        and fingerprint = 'fp-geo-save'
+        and jsonb_array_length(outline) = 4$q$,
+  1
+);
+
 -- A rejection late in the save undoes everything before it ------------------
 select tests.expect_error(
   'a rejected measurement rolls back the customer, job and evidence written first',
@@ -158,6 +332,7 @@ select tests.expect_error(
         "job_number": "J-3002", "title": "Rolled back job", "site_address": "",
         "status": "draft", "notes": "", "source_type": "TEST",
         "profile_id": null, "crs_epsg": null, "operator_approved": false,
+        "gutter_overhang_mm": 75,
         "created_at": "2026-11-27T00:00:00.000Z", "updated_at": "2026-11-27T00:00:00.000Z"
       }],
       "measurement_evidence": [{
@@ -253,6 +428,7 @@ select tests.expect_error(
         "job_number": "J-3001", "title": "Atomic job", "site_address": "",
         "status": "measured", "notes": "changed by the save that failed", "source_type": "TEST",
         "profile_id": null, "crs_epsg": null, "operator_approved": false,
+        "gutter_overhang_mm": 75,
         "created_at": "2026-11-27T00:00:00.000Z", "updated_at": "2026-11-27T00:00:00.000Z"
       }]
     }$j$::jsonb,

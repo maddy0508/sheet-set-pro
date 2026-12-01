@@ -1,6 +1,8 @@
-import { lazy, Suspense, useMemo } from 'react';
+import { lazy, Suspense, useMemo, useRef } from 'react';
 import { Link, useNavigate, useParams, useSearchParams } from 'react-router-dom';
 import { useStore } from '@/data/store';
+import { conflictsForJob } from '@/data/conflicts';
+import { describeActivityType, jobTimeline } from '@/domain/activity';
 import { computeJob } from '@/lib/jobCalc';
 import { jobCosting } from '@/lib/costing';
 import { formatAreaM2, formatCents, formatMm } from '@/domain/units';
@@ -8,23 +10,49 @@ import { Badge, Card, Field, JobStatusBadge, Notice, SelectInput, SourceBadge, S
 import { IconAlert, IconArrowLeft, IconCheck } from '@/ui/icons';
 import type { JobStatus } from '@/data/types';
 import { MeasureTab } from './job/MeasureTab';
+import { OutlineTab } from './job/OutlineTab';
 import { RoofTab } from './job/RoofTab';
+import { AerialTab } from './job/AerialTab';
 import { LayoutTab } from './job/LayoutTab';
 import { MaterialsTab } from './job/MaterialsTab';
 import { CommercialTab } from './job/CommercialTab';
 import { BillingTab } from './job/BillingTab';
+import { JobDetailsCard } from './job/JobDetailsCard';
 
 const ModelTab = lazy(() => import('./job/ModelTab').then((module) => ({ default: module.ModelTab })));
 
-type TabId = 'overview' | 'measure' | 'roof' | 'model' | 'layout' | 'materials' | 'commercial' | 'billing' | 'activity';
+type TabId =
+  | 'overview'
+  | 'measure'
+  | 'outline'
+  | 'roof'
+  | 'aerial'
+  | 'model'
+  | 'layout'
+  | 'materials'
+  | 'commercial'
+  | 'billing'
+  | 'activity';
 
-const TAB_IDS: TabId[] = ['overview', 'measure', 'roof', 'model', 'layout', 'materials', 'commercial', 'billing', 'activity'];
+const TAB_IDS: TabId[] = [
+  'overview',
+  'measure',
+  'outline',
+  'roof',
+  'aerial',
+  'model',
+  'layout',
+  'materials',
+  'commercial',
+  'billing',
+  'activity',
+];
 
 export function JobWorkspace() {
   const { jobId = '' } = useParams();
   const [params, setParams] = useSearchParams();
   const navigate = useNavigate();
-  const { state, actions } = useStore();
+  const { state, actions, conflicts } = useStore();
 
   const job = state.jobs.find((j) => j.id === jobId) ?? null;
   const planes = useMemo(() => state.planes.filter((p) => p.jobId === jobId), [state.planes, jobId]);
@@ -32,6 +60,31 @@ export function JobWorkspace() {
   const evidence = useMemo(() => state.evidence.filter((e) => e.jobId === jobId), [state.evidence, jobId]);
   const measurements = useMemo(() => state.measurements.filter((m) => m.jobId === jobId), [state.measurements, jobId]);
   const profile = state.catalogue.find((p) => p.id === job?.profileId) ?? null;
+
+  // An approval names a revision and a calculation, so the screen has to know which ones are
+  // current before it can offer the approval.
+  const acceptedRevision = useMemo(() => {
+    const accepted = state.geometryRevisions.filter(
+      (revision) => revision.jobId === jobId && revision.state === 'ACCEPTED',
+    );
+    if (accepted.length === 0) return null;
+    return accepted.reduce((newest, revision) => (revision.revision > newest.revision ? revision : newest));
+  }, [state.geometryRevisions, jobId]);
+  const acceptedSnapshot = useMemo(() => {
+    if (!acceptedRevision) return null;
+    const matching = state.snapshots.filter(
+      (snapshot) => snapshot.jobId === jobId && snapshot.geometryRevisionId === acceptedRevision.id,
+    );
+    if (matching.length === 0) return null;
+    return matching.reduce((newest, snapshot) =>
+      Date.parse(snapshot.createdAt) > Date.parse(newest.createdAt) ? snapshot : newest,
+    );
+  }, [state.snapshots, jobId, acceptedRevision]);
+  const approvalGap = !acceptedRevision
+    ? 'Accept a roof geometry revision on the Roof tab before approving: the approval has to name the revision the roof would be built from.'
+    : !acceptedSnapshot
+      ? `Record a calculation for revision ${acceptedRevision.revision} on the Layout tab before approving: the approval has to name the numbers the roof would be cut from.`
+      : null;
 
   const computation = useMemo(
     () => (job ? computeJob({ job, planes, flashings, measurements, profile }) : null),
@@ -58,7 +111,7 @@ export function JobWorkspace() {
   const invoices = state.invoices.filter((i) => i.jobId === job.id);
   const estimates = state.estimates.filter((e) => e.jobId === job.id);
   const payments = state.payments.filter((p) => p.jobId === job.id);
-  const jobActivity = state.activity.filter((event) => event.subjectId === job.id || (event.subjectType === 'job' && event.subjectId === job.id));
+  const jobActivity = jobTimeline(state.activity, job.id);
 
   const costing = jobCosting({
     areaMm2: computation.areaMm2,
@@ -68,10 +121,26 @@ export function JobWorkspace() {
     company: state.company,
   });
 
-  const tabProps = { job, planes, flashings, evidence, measurements, profile, computation, costing };
+  // The tabs see the planes the calculation ran on, so the plan, the 3D model and the
+  // numbers can never disagree about the overhang.
+  const tabProps = {
+    job,
+    planes: computation.planes,
+    flashings,
+    evidence,
+    measurements,
+    profile,
+    computation,
+    costing,
+  };
 
   const nextStep = (() => {
-    if (planes.length === 0) return { label: 'Capture the roof', tab: 'roof' as TabId, detail: 'Draw or enter the roof planes to begin.' };
+    if (planes.length === 0)
+      return {
+        label: 'Capture the roof',
+        tab: 'outline' as TabId,
+        detail: 'Trace the outline, divide it into planes and accept the geometry.',
+      };
     if (computation.blockingCount > 0) return { label: 'Resolve validation', tab: 'roof' as TabId, detail: `${computation.blockingCount} blocking check${computation.blockingCount === 1 ? '' : 's'} must be cleared.` };
     if (!computation.layout.ok) return { label: 'Complete the product rules', tab: 'layout' as TabId, detail: computation.layout.reason };
     if (estimates.length === 0) return { label: 'Build an estimate', tab: 'commercial' as TabId, detail: 'Turn the bill of materials into a priced revision.' };
@@ -80,10 +149,17 @@ export function JobWorkspace() {
     return { label: 'Review the commercial position', tab: 'billing' as TabId, detail: 'Check outstanding balances and allocations.' };
   })();
 
+  const tabsRef = useRef<HTMLDivElement>(null);
+
   const setTab = (tab: TabId) => {
     const next = new URLSearchParams(params);
     next.set('tab', tab);
     setParams(next, { replace: true });
+    // On a phone the summary cards push the tab strip below the fold, so choosing a tab changed
+    // nothing visible. Bring the strip and the panel it controls to the top of the screen.
+    if (window.matchMedia('(max-width: 720px)').matches) {
+      requestAnimationFrame(() => tabsRef.current?.scrollIntoView({ block: 'start', behavior: 'smooth' }));
+    }
   };
 
   return (
@@ -150,6 +226,7 @@ export function JobWorkspace() {
         />
       </div>
 
+      <div ref={tabsRef} className="tabs-anchor">
       <Card tight>
         <Tabs
           active={activeTab}
@@ -157,7 +234,14 @@ export function JobWorkspace() {
           items={[
             { id: 'overview', label: 'Overview' },
             { id: 'measure', label: 'Measure', count: measurements.filter((m) => m.isActive).length },
+            {
+              id: 'outline',
+              label: 'Roof outline',
+              count: state.geometryRevisions.filter((revision) => revision.jobId === job.id && revision.state !== 'SUPERSEDED')
+                .length,
+            },
             { id: 'roof', label: 'Roof', count: planes.length },
+            { id: 'aerial', label: 'Aerial & AI' },
             { id: 'model', label: '3D model', count: planes.length },
             { id: 'layout', label: 'Sheet layout' },
             { id: 'materials', label: 'Materials', count: computation.bom.lines.length },
@@ -167,6 +251,21 @@ export function JobWorkspace() {
           ]}
         />
         <div style={{ padding: 18 }}>
+          {conflictsForJob(conflicts, job.id).length > 0 && (
+            <Notice tone="warn" icon={<IconAlert />}>
+              <div>
+                <strong>
+                  {conflictsForJob(conflicts, job.id).length} change
+                  {conflictsForJob(conflicts, job.id).length === 1 ? '' : 's'} for this job could not be saved
+                </strong>
+                <div className="small" style={{ marginTop: 4 }}>
+                  Your work is kept on this device, not overwritten.{' '}
+                  <Link to="/conflicts">Review the conflict</Link> to compare it with the database version and decide
+                  what to keep.
+                </div>
+              </div>
+            </Notice>
+          )}
           {activeTab === 'overview' && (
             <div className="grid grid-sidebar">
               <div className="grid" style={{ gap: 16 }}>
@@ -222,40 +321,25 @@ export function JobWorkspace() {
               </div>
 
               <div className="grid" style={{ gap: 16 }}>
-                <Card title="Job details">
-                  <dl className="kv">
-                    <dt>Customer</dt>
-                    <dd>{customer?.name ?? '—'}</dd>
-                    <dt>Job number</dt>
-                    <dd className="mono">{job.jobNumber}</dd>
-                    <dt>Site</dt>
-                    <dd>{job.siteAddress || <span className="faint">Not recorded</span>}</dd>
-                    <dt>Coordinate system</dt>
-                    <dd>{job.crsEpsg ? `EPSG:${job.crsEpsg}` : <span className="faint">Not set</span>}</dd>
-                    <dt>Product</dt>
-                    <dd>
-                      {profile?.name ?? <span className="faint">None</span>}
-                      {profile && profile.verificationState !== 'VERIFIED' && (
-                        <div style={{ marginTop: 4 }}>
-                          <Badge tone="warn">Not verified</Badge>
-                        </div>
-                      )}
-                    </dd>
-                    <dt>Evidence</dt>
-                    <dd>{evidence.length} record{evidence.length === 1 ? '' : 's'}</dd>
-                  </dl>
-                </Card>
+                <JobDetailsCard job={job} customer={customer} profile={profile} evidenceCount={evidence.length} />
 
                 <Card title="Operator approval" subtitle="Required before any order-grade release">
                   {computation.approval.state === 'CURRENT' ? (
                     <Notice tone="ok" icon={<IconCheck />}>
                       Approved {new Date(computation.approval.approvedAt).toLocaleString('en-AU')} for roof revision{' '}
-                      <span className="mono">{computation.approval.fingerprint.slice(0, 12)}</span>. Any change to the
-                      roof geometry will make this approval stale.
+                      {acceptedRevision ? <strong>{acceptedRevision.revision}</strong> : null} and its calculation{' '}
+                      <span className="mono">{(job.operatorApprovedSnapshotId ?? '').slice(0, 8)}</span> (
+                      <span className="mono">{computation.approval.fingerprint.slice(0, 12)}</span>). A different
+                      revision or a recalculation makes this approval stale.
                     </Notice>
                   ) : (
                     <Notice tone={computation.approval.state === 'STALE' ? 'warn' : 'info'} icon={<IconAlert />}>
                       {computation.approval.reason}
+                    </Notice>
+                  )}
+                  {approvalGap && (
+                    <Notice tone="info" icon={<IconAlert />}>
+                      {approvalGap}
                     </Notice>
                   )}
                   <div className="row" style={{ gap: 8, marginTop: 12 }}>
@@ -263,7 +347,7 @@ export function JobWorkspace() {
                       type="button"
                       className="btn btn-primary btn-sm"
                       onClick={() => actions.approveGeometry(job.id)}
-                      disabled={planes.length === 0}
+                      disabled={planes.length === 0 || approvalGap !== null}
                     >
                       {computation.approval.state === 'CURRENT' ? 'Re-approve this revision' : 'Approve this roof revision'}
                     </button>
@@ -307,14 +391,18 @@ export function JobWorkspace() {
                   </dl>
                 </Card>
 
-                <Card title="Job costing" subtitle="Cost against revenue, excluding GST">
+                <Card title="Job costing" subtitle="Estimated cost against invoiced revenue, excluding GST">
                   <dl className="kv">
-                    <dt>Material cost</dt>
+                    <dt>Material cost (est.)</dt>
                     <dd>{formatCents(costing.materialCostCents)}</dd>
-                    <dt>Labour cost</dt>
+                    <dt>Labour cost (est.)</dt>
                     <dd>{costing.labourCostCents === null ? <span className="faint">Rate not set</span> : formatCents(costing.labourCostCents)}</dd>
-                    <dt>Revenue</dt>
+                    <dt>Invoiced revenue</dt>
                     <dd>{formatCents(costing.revenueCents)}</dd>
+                    <dt>Received</dt>
+                    <dd>{formatCents(costing.receivedCents)}</dd>
+                    <dt>Outstanding</dt>
+                    <dd>{formatCents(costing.outstandingCents)}</dd>
                     <dt>Gross profit</dt>
                     <dd>
                       {costing.profitCents === null ? (
@@ -340,7 +428,9 @@ export function JobWorkspace() {
           )}
 
           {activeTab === 'measure' && <MeasureTab {...tabProps} />}
+          {activeTab === 'outline' && <OutlineTab {...tabProps} />}
           {activeTab === 'roof' && <RoofTab {...tabProps} />}
+          {activeTab === 'aerial' && <AerialTab job={job} />}
           {activeTab === 'model' && (
             <Suspense fallback={<div className="empty">Loading the 3D model…</div>}>
               <ModelTab {...tabProps} />
@@ -354,11 +444,14 @@ export function JobWorkspace() {
           {activeTab === 'activity' && (
             <Card title="Activity" subtitle="Append-only record of what happened to this job">
               {jobActivity.length === 0 ? (
-                <div className="small muted">No activity recorded yet.</div>
+                <div className="small muted" data-testid="activity-empty">
+                  Nothing has been recorded against this job yet. Creating the job, capturing a roof, recording a
+                  measurement, issuing a quote or taking a payment each add an entry here.
+                </div>
               ) : (
-                <ul className="timeline">
+                <ul className="timeline" data-testid="activity-timeline">
                   {jobActivity.map((event) => (
-                    <li key={event.id}>
+                    <li key={event.id} data-testid="activity-event">
                       <div className="when">
                         {new Date(event.at).toLocaleString('en-AU', {
                           day: '2-digit',
@@ -368,7 +461,10 @@ export function JobWorkspace() {
                           minute: '2-digit',
                         })}
                       </div>
-                      <div className="what">{event.detail}</div>
+                      <div className="what">
+                        <strong>{describeActivityType(event.type)}</strong>
+                        <div>{event.detail}</div>
+                      </div>
                       <div className="small faint mono">{event.type}</div>
                     </li>
                   ))}
@@ -378,6 +474,7 @@ export function JobWorkspace() {
           )}
         </div>
       </Card>
+      </div>
 
       {job.sourceType !== 'REAL' && (
         <div style={{ marginTop: 14 }}>

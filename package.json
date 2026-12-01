@@ -10,10 +10,21 @@
     "test": "vitest run",
     "typecheck": "tsc --noEmit",
     "test:db": "bash scripts/test-db.sh",
-    "test:api": "bash scripts/test-api.sh"
+    "test:api": "bash scripts/test-api.sh",
+    "cap:sync": "npm run build:native && cap sync",
+    "android": "cap open android",
+    "ios": "cap open ios",
+    "build:native": "vite build --mode capacitor"
   },
   "dependencies": {
+    "@capacitor/android": "^8.6.3",
+    "@capacitor/core": "^8.6.3",
+    "@capacitor/ios": "^8.6.3",
     "@supabase/supabase-js": "^2.119.2",
+    "@turf/area": "^7.4.0",
+    "@turf/helpers": "^7.4.0",
+    "@turf/length": "^7.4.0",
+    "maplibre-gl": "^6.20.0",
     "pdf-lib": "^1.17.1",
     "react": "^19.2.0",
     "react-dom": "^19.2.0",
@@ -21,11 +32,15 @@
     "three": "^0.180.0"
   },
   "devDependencies": {
+    "@capacitor/cli": "^8.6.3",
+    "@testing-library/dom": "^10.4.2",
+    "@testing-library/react": "^16.3.3",
     "@types/node": "^22.20.7",
     "@types/react": "^19.2.2",
     "@types/react-dom": "^19.2.1",
     "@types/three": "^0.180.0",
     "@vitejs/plugin-react": "^5.1.0",
+    "jsdom": "^31.0.1",
     "typescript": "^5.9.3",
     "vite": "^7.1.12",
     "vitest": "^5.1.2"

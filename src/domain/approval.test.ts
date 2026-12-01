@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import {
+  approvalBindingBlocker,
   currentInvoiceQuote,
   evaluateApproval,
   geometryApprovalFingerprint,
@@ -10,6 +11,8 @@ import {
   quoteReleaseBlocker,
   releaseBlocker,
   staleOpenQuotes,
+  type ApprovalBinding,
+  type ApprovalRecord,
 } from './approval';
 import { EMPTY_CATALOGUE, orderGradeBlockers } from './validation';
 import type { PlaneGeometry } from './types';
@@ -42,6 +45,8 @@ const job = (over: Partial<Job> = {}): Job => ({
   operatorApproved: false,
   operatorApprovedAt: null,
   operatorApprovedFingerprint: null,
+  operatorApprovedRevisionId: null,
+  operatorApprovedSnapshotId: null,
   createdAt: '2026-11-01T00:00:00.000Z',
   updatedAt: '2026-11-01T00:00:00.000Z',
   ...over,
@@ -289,5 +294,64 @@ describe('approval in the order-grade gate', () => {
     expect(computeJob(edited).orderBlockers).toContain(
       'The roof geometry changed after the operator approved it. Review the change and approve this revision before any manufacturing release.',
     );
+  });
+});
+
+/**
+ * An approval names the roof revision and the calculation it covers. The fingerprint alone
+ * cannot: two revisions can share a fingerprint while the layout cut from them differs, and a
+ * recalculated snapshot leaves the fingerprint untouched. These are the rules that make the
+ * record specific.
+ */
+describe('approval names the revision and the calculation', () => {
+  const approved = (over: Partial<ApprovalRecord> = {}): ApprovalRecord => ({
+    operatorApproved: true,
+    operatorApprovedAt: '2026-11-30T01:00:00.000Z',
+    operatorApprovedFingerprint: geometryApprovalFingerprint([plane()]),
+    operatorApprovedRevisionId: 'rev-3',
+    operatorApprovedSnapshotId: 'snap-9',
+    ...over,
+  });
+
+  const binding = (over: Partial<ApprovalBinding> = {}): ApprovalBinding => ({
+    acceptedRevisionId: 'rev-3',
+    newestSnapshotId: 'snap-9',
+    ...over,
+  });
+
+  it('accepts an approval whose revision and calculation are the current ones', () => {
+    expect(approvalBindingBlocker(approved(), binding())).toBeNull();
+  });
+
+  it('refuses an approval that names no revision or no calculation', () => {
+    expect(approvalBindingBlocker(approved({ operatorApprovedRevisionId: null }), binding())).toMatch(/revision/i);
+    expect(approvalBindingBlocker(approved({ operatorApprovedSnapshotId: null }), binding())).toMatch(/calculation/i);
+  });
+
+  it('refuses an approval that names a revision the job has moved off', () => {
+    expect(approvalBindingBlocker(approved(), binding({ acceptedRevisionId: 'rev-4' }))).toMatch(/rev-4/);
+  });
+
+  it('refuses an approval whose calculation has been recalculated since', () => {
+    expect(approvalBindingBlocker(approved(), binding({ newestSnapshotId: 'snap-10' }))).toMatch(/recalculated/i);
+  });
+
+  it('refuses an approval when the job has no accepted revision to tie it to', () => {
+    expect(approvalBindingBlocker(approved(), binding({ acceptedRevisionId: null }))).toMatch(/accepted roof revision/i);
+  });
+
+  it('refuses an approval when no calculation has been recorded for the revision', () => {
+    expect(approvalBindingBlocker(approved(), binding({ newestSnapshotId: null }))).toMatch(/calculation/i);
+  });
+
+  it('reports a stale approval through evaluateApproval when the binding is supplied', () => {
+    expect(evaluateApproval(approved(), [plane()], binding()).state).toBe('CURRENT');
+    const stale = evaluateApproval(approved(), [plane()], binding({ newestSnapshotId: 'snap-10' }));
+    expect(stale.state).toBe('STALE');
+    expect(stale.reason).toMatch(/recalculated/i);
+  });
+
+  it('keeps the fingerprint rule: an edited plane still makes the approval stale', () => {
+    expect(evaluateApproval(approved(), [plane({ widthMm: 6100 })], binding()).state).toBe('STALE');
   });
 });

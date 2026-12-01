@@ -11,6 +11,23 @@ export type ApprovalRecord = {
   operatorApproved: boolean;
   operatorApprovedAt: string | null;
   operatorApprovedFingerprint: string | null;
+  /**
+   * The roof revision the operator approved. A fingerprint says the planes are the same; it
+   * cannot say which revision produced the layout that would be cut.
+   */
+  operatorApprovedRevisionId: string | null;
+  /** The calculation the operator approved: the exact numbers a release would be made from. */
+  operatorApprovedSnapshotId: string | null;
+};
+
+/**
+ * What the job is calculated from right now. Supplied by the store, which knows the accepted
+ * revision and the calculations recorded against it.
+ */
+export type ApprovalBinding = {
+  acceptedRevisionId: string | null;
+  /** The newest calculation recorded for the accepted revision. */
+  newestSnapshotId: string | null;
 };
 
 export type ApprovalState =
@@ -40,8 +57,12 @@ export function geometryApprovalFingerprint(planes: readonly PlaneGeometry[]): s
  * permitted while the operator's approval still covers the geometry on screen.
  * Returns the operator-readable reason when release is blocked, otherwise null.
  */
-export function releaseBlocker(record: ApprovalRecord, planes: readonly PlaneGeometry[]): string | null {
-  const approval = evaluateApproval(record, planes);
+export function releaseBlocker(
+  record: ApprovalRecord,
+  planes: readonly PlaneGeometry[],
+  binding?: ApprovalBinding,
+): string | null {
+  const approval = evaluateApproval(record, planes, binding);
   return approval.state === 'CURRENT' ? null : approval.reason;
 }
 
@@ -165,7 +186,37 @@ export function staleOpenQuotes<T extends { status: string; geometryFingerprint:
   );
 }
 
-export function evaluateApproval(record: ApprovalRecord, planes: readonly PlaneGeometry[]): ApprovalState {
+/**
+ * An approval must name a revision and a calculation that are still the ones the job would be
+ * manufactured from. Returns the operator-readable reason when it does not, otherwise null.
+ */
+export function approvalBindingBlocker(record: ApprovalRecord, binding: ApprovalBinding): string | null {
+  if (!record.operatorApprovedRevisionId) {
+    return 'This approval does not name the roof revision it covers. Review the roof and approve the accepted revision again.';
+  }
+  if (!record.operatorApprovedSnapshotId) {
+    return 'This approval does not name the calculation it covers. Record a calculation for the accepted revision, then approve it again.';
+  }
+  if (!binding.acceptedRevisionId) {
+    return 'The job has no accepted roof revision, so the approval cannot be tied to one. Accept a revision before approving it.';
+  }
+  if (record.operatorApprovedRevisionId !== binding.acceptedRevisionId) {
+    return `The approval names roof revision ${record.operatorApprovedRevisionId}, but the job is now calculated from revision ${binding.acceptedRevisionId}. Review the roof and approve the current revision.`;
+  }
+  if (!binding.newestSnapshotId) {
+    return 'No calculation is recorded for the accepted roof revision, so there is nothing to approve. Record a calculation first.';
+  }
+  if (record.operatorApprovedSnapshotId !== binding.newestSnapshotId) {
+    return 'The roof was recalculated after the operator approved it, so the approved calculation is no longer the current one. Approve the current calculation before release.';
+  }
+  return null;
+}
+
+export function evaluateApproval(
+  record: ApprovalRecord,
+  planes: readonly PlaneGeometry[],
+  binding?: ApprovalBinding,
+): ApprovalState {
   const current = geometryApprovalFingerprint(planes);
 
   if (!record.operatorApproved) {
@@ -188,6 +239,17 @@ export function evaluateApproval(record: ApprovalRecord, planes: readonly PlaneG
       approvedAt: record.operatorApprovedAt,
       fingerprint: record.operatorApprovedFingerprint,
     };
+  }
+  if (binding) {
+    const unbound = approvalBindingBlocker(record, binding);
+    if (unbound) {
+      return {
+        state: 'STALE',
+        reason: unbound,
+        approvedAt: record.operatorApprovedAt,
+        fingerprint: record.operatorApprovedFingerprint,
+      };
+    }
   }
   return {
     state: 'CURRENT',

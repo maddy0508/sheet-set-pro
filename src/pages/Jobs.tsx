@@ -1,10 +1,19 @@
 import { useEffect, useMemo, useState } from 'react';
 import { useNavigate, useSearchParams } from 'react-router-dom';
 import { useStore } from '@/data/store';
+import { isOrderGrade } from '@/domain/catalogue';
+import {
+  COLOUR_MAX_LENGTH,
+  colourIssue,
+  normaliseColour,
+  normaliseRequiredBy,
+  requiredByIssue,
+} from '@/domain/jobDetails';
+import { selectableProfiles } from './catalogue/catalogueView';
 import type { JobStatus } from '@/data/types';
 import { formatAreaM2 } from '@/domain/units';
 import { computeJob } from '@/lib/jobCalc';
-import { Card, EmptyState, Field, JobStatusBadge, Modal, PageHead, SelectInput, SourceBadge, TextArea, TextInput, Badge } from '@/ui';
+import { Card, EmptyState, Field, JobStatusBadge, Modal, PageHead, SelectInput, SourceBadge, TextArea, TextInput, Badge, UnitInput } from '@/ui';
 import { IconPlus } from '@/ui/icons';
 
 const STATUSES: { value: JobStatus | 'all'; label: string }[] = [
@@ -36,6 +45,9 @@ export function Jobs() {
     profileId: '',
     sourceType: 'REAL' as 'REAL' | 'SYNTHETIC' | 'TEST',
     crsEpsg: '7855',
+    gutterOverhang: '50',
+    colour: '',
+    requiredBy: '',
   });
   const [error, setError] = useState('');
 
@@ -50,7 +62,9 @@ export function Jobs() {
 
   useEffect(() => {
     if (creating && !draft.customerId && state.customers.length > 0) {
-      setDraft((d) => ({ ...d, customerId: d.customerId || state.customers[0].id, profileId: d.profileId || state.catalogue[0]?.id || '' }));
+      const usable = selectableProfiles(state.catalogue);
+      const preferred = usable.find((profile) => isOrderGrade(profile)) ?? usable[0];
+      setDraft((d) => ({ ...d, customerId: d.customerId || state.customers[0].id, profileId: d.profileId || preferred?.id || '' }));
     }
   }, [creating, draft.customerId, state.customers, state.catalogue]);
 
@@ -72,6 +86,10 @@ export function Jobs() {
   const createJob = () => {
     if (!draft.title.trim()) return setError('A job title is required.');
     if (!draft.customerId) return setError('Select a customer.');
+    const colourProblem = colourIssue(draft.colour);
+    if (colourProblem) return setError(colourProblem);
+    const dateProblem = requiredByIssue(draft.requiredBy);
+    if (dateProblem) return setError(dateProblem);
     const job = actions.saveJob({
       customerId: draft.customerId,
       title: draft.title,
@@ -80,11 +98,14 @@ export function Jobs() {
       profileId: draft.profileId || null,
       sourceType: draft.sourceType,
       crsEpsg: draft.crsEpsg ? Number(draft.crsEpsg) : null,
+      gutterOverhangMm: Number.isFinite(Number(draft.gutterOverhang)) ? Math.max(0, Math.round(Number(draft.gutterOverhang))) : 50,
+      colour: normaliseColour(draft.colour),
+      requiredBy: normaliseRequiredBy(draft.requiredBy),
       status: 'draft',
     });
     setCreating(false);
     setError('');
-    setDraft({ customerId: '', title: '', siteAddress: '', notes: '', profileId: '', sourceType: 'REAL', crsEpsg: '7855' });
+    setDraft({ customerId: '', title: '', siteAddress: '', notes: '', profileId: '', sourceType: 'REAL', crsEpsg: '7855', gutterOverhang: '50', colour: '', requiredBy: '' });
     navigate(`/jobs/${job.id}`);
   };
 
@@ -161,7 +182,7 @@ export function Jobs() {
           />
         ) : (
           <div className="table-wrap">
-            <table className="data">
+            <table className="data stack">
               <thead>
                 <tr>
                   <th>Job</th>
@@ -191,17 +212,21 @@ export function Jobs() {
                         <span className="cell-strong">{job.title}</span>
                         <span className="cell-sub">{job.jobNumber}</span>
                       </td>
-                      <td>{customer?.name ?? <span className="faint">Deleted customer</span>}</td>
-                      <td className="num">{planes.length}</td>
-                      <td className="num">{computation.areaMm2 > 0 ? formatAreaM2(computation.areaMm2) : '—'}</td>
-                      <td className="num">
+                      <td data-label="Customer">{customer?.name ?? <span className="faint">Deleted customer</span>}</td>
+                      <td className="num" data-label="Planes">{planes.length}</td>
+                      <td className="num" data-label="Area">
+                        {computation.areaMm2 > 0 ? formatAreaM2(computation.areaMm2) : '—'}
+                      </td>
+                      <td className="num" data-label="Sheets">
                         {computation.layout.ok ? computation.layout.totalSheets : <span className="faint">—</span>}
                       </td>
-                      <td>
+                      <td data-label="Status">
                         <JobStatusBadge status={job.status} />
                       </td>
-                      <td>{job.sourceType === 'REAL' ? <span className="faint small">Real</span> : <SourceBadge source={job.sourceType} />}</td>
-                      <td className="small faint">
+                      <td data-label="Type">
+                        {job.sourceType === 'REAL' ? <span className="faint small">Real</span> : <SourceBadge source={job.sourceType} />}
+                      </td>
+                      <td className="small faint" data-label="Updated">
                         {new Date(job.updatedAt).toLocaleDateString('en-AU', { day: '2-digit', month: 'short' })}
                       </td>
                     </tr>
@@ -260,11 +285,14 @@ export function Jobs() {
               <TextInput value={draft.siteAddress} onChange={(e) => setDraft({ ...draft, siteAddress: e.target.value })} />
             </Field>
             <div className="form-row">
-              <Field label="Product" hint="Synthetic specifications are labelled in the catalogue.">
+              <Field
+                label="Product"
+                hint="Only products still on file. The catalogue shows which are verified for order grade."
+              >
                 <SelectInput value={draft.profileId} onChange={(e) => setDraft({ ...draft, profileId: e.target.value })}>
-                  {state.catalogue.map((profile) => (
+                  {selectableProfiles(state.catalogue).map((profile) => (
                     <option key={profile.id} value={profile.id}>
-                      {profile.name}
+                      {profile.name} — {isOrderGrade(profile) ? 'verified' : 'not verified'}
                     </option>
                   ))}
                 </SelectInput>
@@ -276,6 +304,33 @@ export function Jobs() {
                   <option value="7856">EPSG:7856 — MGA zone 56</option>
                   <option value="">Not set</option>
                 </SelectInput>
+              </Field>
+            </div>
+            <Field
+              label="Gutter overhang"
+              hint="Horizontal projection of the sheets past the eave. Adds to the sheeted area and every sheet length."
+            >
+              <UnitInput
+                unit="mm"
+                value={draft.gutterOverhang}
+                onChange={(e) => setDraft({ ...draft, gutterOverhang: e.target.value })}
+              />
+            </Field>
+            <div className="form-row">
+              <Field label="Roof colour" hint="As the customer chose it. Left blank until they do.">
+                <TextInput
+                  value={draft.colour}
+                  onChange={(e) => setDraft({ ...draft, colour: e.target.value })}
+                  placeholder="e.g. Monument"
+                  maxLength={COLOUR_MAX_LENGTH}
+                />
+              </Field>
+              <Field label="Required by" hint="Date the material is wanted on site.">
+                <TextInput
+                  type="date"
+                  value={draft.requiredBy}
+                  onChange={(e) => setDraft({ ...draft, requiredBy: e.target.value })}
+                />
               </Field>
             </div>
             <Field label="Record type" hint="Synthetic and test jobs are excluded from real reporting.">

@@ -5,6 +5,7 @@ import { formatCents } from '@/domain/units';
 import { Badge, Card, Field, Notice, PageHead, SelectInput, TextInput, UnitInput } from '@/ui';
 import { IconAlert, IconCheck, IconDoc } from '@/ui/icons';
 import { backupJson, createBackup, readBackup, restoreBlocker, summariseBackup, type WorkspaceBackup } from '@/lib/backup';
+import { logoDataUrlFromFile } from '@/lib/logo';
 
 export function SettingsPage() {
   const { state, actions, sync } = useStore();
@@ -16,6 +17,8 @@ export function SettingsPage() {
     address: company.address ?? '',
     email: company.email ?? '',
     phone: company.phone ?? '',
+    website: company.website ?? '',
+    logoDataUrl: company.logoDataUrl ?? null,
     gstRegistered: company.gstRegistered === null ? 'unknown' : company.gstRegistered ? 'yes' : 'no',
     gstRateBp: String(company.gstRateBp),
     gstRateConfirmed: company.gstRateConfirmed,
@@ -23,6 +26,7 @@ export function SettingsPage() {
     labourCost: company.labourCostCentsPerM2 === null ? '' : String(company.labourCostCentsPerM2),
     defaultMarginBp: String(company.defaultMarginBp),
   });
+  const [logoError, setLogoError] = useState<string | null>(null);
 
   const save = () => {
     actions.updateCompany({
@@ -32,6 +36,8 @@ export function SettingsPage() {
       address: draft.address.trim() || null,
       email: draft.email.trim() || null,
       phone: draft.phone.trim() || null,
+      website: draft.website.trim() || null,
+      logoDataUrl: draft.logoDataUrl,
       gstRegistered: draft.gstRegistered === 'unknown' ? null : draft.gstRegistered === 'yes',
       gstRateBp: Number(draft.gstRateBp) || 0,
       gstRateConfirmed: draft.gstRateConfirmed,
@@ -109,7 +115,63 @@ export function SettingsPage() {
                 <Field label="Phone">
                   <TextInput value={draft.phone} onChange={(e) => setDraft({ ...draft, phone: e.target.value })} />
                 </Field>
+                <Field label="Website" hint="Printed under the contact line on quotes and invoices.">
+                  <TextInput
+                    value={draft.website}
+                    onChange={(e) => setDraft({ ...draft, website: e.target.value })}
+                    placeholder="Not recorded"
+                  />
+                </Field>
               </div>
+              <Field
+                label="Business logo"
+                hint="Shown on quotes, invoices and their PDFs. Images are scaled to 512 px and stored with the workspace."
+              >
+                <div className="grid" style={{ gap: 8 }}>
+                  {draft.logoDataUrl ? (
+                    <img
+                      src={draft.logoDataUrl}
+                      alt="Business logo preview"
+                      style={{ maxWidth: 220, maxHeight: 120, objectFit: 'contain', background: '#fff', borderRadius: 8, padding: 6 }}
+                    />
+                  ) : (
+                    <span className="small faint">No logo set. Documents use the logo bundled with the application.</span>
+                  )}
+                  <div className="row" style={{ gap: 8, flexWrap: 'wrap' }}>
+                    <label className="btn btn-ghost btn-sm" style={{ cursor: 'pointer' }}>
+                      {draft.logoDataUrl ? 'Replace logo' : 'Upload logo'}
+                      <input
+                        type="file"
+                        accept="image/png,image/jpeg"
+                        style={{ display: 'none' }}
+                        onChange={async (event) => {
+                          const file = event.target.files?.[0];
+                          event.target.value = '';
+                          if (!file) return;
+                          try {
+                            setDraft((current) => ({ ...current, logoDataUrl: null }));
+                            const dataUrl = await logoDataUrlFromFile(file);
+                            setDraft((current) => ({ ...current, logoDataUrl: dataUrl }));
+                            setLogoError(null);
+                          } catch (error) {
+                            setLogoError(error instanceof Error ? error.message : 'That logo could not be read.');
+                          }
+                        }}
+                      />
+                    </label>
+                    {draft.logoDataUrl && (
+                      <button
+                        type="button"
+                        className="btn btn-ghost btn-sm"
+                        onClick={() => setDraft({ ...draft, logoDataUrl: null })}
+                      >
+                        Remove logo
+                      </button>
+                    )}
+                  </div>
+                  {logoError && <span className="small" style={{ color: 'var(--danger)' }}>{logoError}</span>}
+                </div>
+              </Field>
             </div>
           </Card>
 

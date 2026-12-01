@@ -29,6 +29,12 @@ export type PlaneGeometry = {
   fall?: 'north' | 'south' | 'east' | 'west';
   /** Ridge length across the slope. Shorter than the eave width makes a hip end. */
   ridgeWidthMm?: number | null;
+  /**
+   * Horizontal projection of the sheet past this plane's eave, in millimetres. Null means
+   * "use the job's gutter overhang". Applied at the eave only: a ridge, hip or valley is a
+   * join in the roof, not an edge the sheet runs past.
+   */
+  eaveOverhangMm?: number | null;
 };
 
 export type BomCategory = 'sheet' | 'flashing' | 'fastener' | 'accessory' | 'consumable';
@@ -37,7 +43,16 @@ export type BomLine = {
   key: string;
   description: string;
   category: BomCategory;
+  /** Cut length for a sheet; absent for anything else. */
+  lengthMm?: number;
+  /** What is ordered: the base run plus any lap allowance. */
   quantityMicro: number;
+  /** Measured or derived run before the lap, where the line has one. */
+  baseQuantityMicro?: number;
+  /** Lap allowance in basis points, null where no rule is established. */
+  allowanceBp?: number | null;
+  /** The lap allowance itself, in the line's unit. */
+  lapQuantityMicro?: number;
   unit: string;
   unitPriceCents: number;
   isPlaceholder: boolean;

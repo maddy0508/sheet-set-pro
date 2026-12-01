@@ -16,7 +16,8 @@ export type CommercialDocument = {
   issuedAt: string | null;
   validUntil: string | null;
   dueDate: string | null;
-  business: { name: string; detail: string[] };
+  /** `logoDataUrl` is optional: documents issued before it existed have none. */
+  business: { name: string; detail: string[]; logoDataUrl?: string | null };
   customer: { name: string; detail: string[] };
   job: { title: string; site: string; number: string };
   lines: DocumentSnapshot['lines'];
@@ -41,7 +42,9 @@ function businessBlock(company: Company): CommercialDocument['business'] {
       company.address ?? 'Business address not confirmed',
       company.abn ? `ABN ${company.abn}` : 'ABN not confirmed',
       [company.phone, company.email].filter(Boolean).join(' · ') || 'Contact details not confirmed',
+      company.website ?? '',
     ].filter(Boolean),
+    logoDataUrl: company.logoDataUrl ?? null,
   };
 }
 
@@ -104,8 +107,9 @@ function quoteContent(options: {
   customer: Customer | undefined;
   company: Company;
   catalogueVerified: boolean;
+  catalogueRevision?: string | null;
 }): FrozenContent {
-  const { quote, job, customer, company, catalogueVerified } = options;
+  const { quote, job, customer, company, catalogueVerified, catalogueRevision = null } = options;
   return {
     kind: 'QUOTE',
     heading: 'QUOTATION',
@@ -125,7 +129,7 @@ function quoteContent(options: {
       sourceType: job.sourceType,
       kind: 'QUOTE',
     }),
-    provenance: { catalogueVerified, recordType: job.sourceType },
+    provenance: { catalogueVerified, catalogueRevision, recordType: job.sourceType },
   };
 }
 
@@ -135,8 +139,9 @@ function invoiceContent(options: {
   customer: Customer | undefined;
   company: Company;
   catalogueVerified: boolean;
+  catalogueRevision?: string | null;
 }): FrozenContent {
-  const { invoice, job, customer, company, catalogueVerified } = options;
+  const { invoice, job, customer, company, catalogueVerified, catalogueRevision = null } = options;
   const gstApplied = invoice.gstRegisteredSnapshot === true;
   return {
     kind: 'INVOICE',
@@ -157,7 +162,7 @@ function invoiceContent(options: {
       sourceType: job.sourceType,
       kind: 'INVOICE',
     }),
-    provenance: { catalogueVerified, recordType: job.sourceType },
+    provenance: { catalogueVerified, catalogueRevision, recordType: job.sourceType },
   };
 }
 
@@ -176,6 +181,7 @@ export function captureQuoteSnapshot(options: {
   customer: Customer | undefined;
   company: Company;
   catalogueVerified: boolean;
+  catalogueRevision?: string | null;
 }): DocumentSnapshot {
   const content = quoteContent(options);
   return { version: 1, capturedAt: new Date().toISOString(), ...content, fingerprint: contentFingerprint(content) };
@@ -187,6 +193,7 @@ export function captureInvoiceSnapshot(options: {
   customer: Customer | undefined;
   company: Company;
   catalogueVerified: boolean;
+  catalogueRevision?: string | null;
 }): DocumentSnapshot {
   const content = invoiceContent(options);
   return { version: 1, capturedAt: new Date().toISOString(), ...content, fingerprint: contentFingerprint(content) };

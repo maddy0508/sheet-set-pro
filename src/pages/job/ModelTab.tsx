@@ -8,7 +8,6 @@ import {
   type RoofEdgeKind,
   type RoofModel,
   asRoofPlane,
-  buildRoofModel,
   sheetBoundaryLines,
   suggestFlashings,
   surfaceZ,
@@ -55,9 +54,11 @@ export function ModelTab({ job, planes, flashings, computation, profile }: JobTa
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [resetToken, setResetToken] = useState(0);
 
-  const model = useMemo<RoofModel>(() => buildRoofModel(planes.map(asRoofPlane)), [planes]);
+  // The job's own model: the same one the areas, the sheet layout and the BOM come from.
+  const model: RoofModel = computation.model;
   const coverMm = profile?.effectiveCoverMm ?? null;
-  const suggested = useMemo(() => suggestFlashings(model), [model]);
+  const overhangByRef = useMemo(() => new Map(planes.map((plane) => [plane.ref, plane.eaveOverhangMm ?? computation.gutterOverhangMm])), [planes, computation.gutterOverhangMm]);
+  const suggested = useMemo(() => suggestFlashings(model, (ref) => overhangByRef.get(ref) ?? 0), [model, overhangByRef]);
   const selected = planes.find((plane) => plane.id === selectedId) ?? null;
   const selectedSurface = model.surfaces.find((surface) => surface.id === selectedId) ?? null;
 

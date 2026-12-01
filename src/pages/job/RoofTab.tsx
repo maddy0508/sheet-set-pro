@@ -1,11 +1,12 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { useStore } from '@/data/store';
-import { planeAreaMm2 } from '@/domain/geometry';
+import { planeAreaMm2, planeOverhangMm } from '@/domain/geometry';
 import { asRoofPlane, buildRoofModel, describeRoofForm } from '@/domain/roof3d';
 import { cosMicro } from '@/domain/trig';
 import { degToMicro, formatAreaM2, formatMm, microToDeg, mulDivRound } from '@/domain/units';
 import type { FlashingKind } from '@/domain/types';
 import { labelForFlashing } from '@/domain/material';
+import { calculateFlashing } from '@/domain/flashingRules';
 import { Badge, Card, Field, Notice, SelectInput, TextInput, UnitInput } from '@/ui';
 import { ROOF_EDGE_CSS as EDGE_COLOUR } from '@/ui/roofColours';
 import { IconAlert, IconCheck, IconPlus, IconRuler } from '@/ui/icons';
@@ -257,7 +258,21 @@ export function RoofTab({ job, planes, flashings, computation }: JobTabProps) {
             <span className="small faint">
               {planes.length === 0 ? 'Nothing captured yet.' : `${formatAreaM2(computation.areaMm2)} across ${planes.length} planes`}
             </span>
-            <span className="small faint">1 m grid · local metric frame</span>
+            <label className="small" style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+              Gutter overhang
+              <input
+                className="input"
+                style={{ maxWidth: 80 }}
+                inputMode="numeric"
+                aria-label="Gutter overhang for this job, in millimetres"
+                value={computation.gutterOverhangMm}
+                onChange={(event) => {
+                  const next = Number(event.target.value);
+                  if (Number.isFinite(next) && next >= 0) actions.updateJob(job.id, { gutterOverhangMm: Math.round(next) });
+                }}
+              />
+              <span className="faint">&nbsp;mm</span>
+            </label>
           </div>
         </Card>
 
@@ -269,7 +284,7 @@ export function RoofTab({ job, planes, flashings, computation }: JobTabProps) {
             </div>
           ) : (
             <div className="table-wrap">
-              <table className="data">
+              <table className="data stack">
                 <thead>
                   <tr>
                     <th>Ref</th>
@@ -278,6 +293,7 @@ export function RoofTab({ job, planes, flashings, computation }: JobTabProps) {
                     <th className="num">Pitch</th>
                     <th>Falls</th>
                     <th className="num">Ridge</th>
+                    <th className="num">Overhang</th>
                     <th className="num">Area</th>
                     <th />
                   </tr>
@@ -291,12 +307,13 @@ export function RoofTab({ job, planes, flashings, computation }: JobTabProps) {
                       style={selectedId === plane.id ? { background: 'rgba(53,208,228,0.06)' } : undefined}
                     >
                       <td className="cell-strong">{plane.ref}</td>
-                      <td className="num">{plane.widthMm} mm</td>
-                      <td className="num">{plane.lengthMm} mm</td>
-                      <td className="num">{microToDeg(plane.pitchMicrodeg).toFixed(1)}°</td>
-                      <td>{plane.fall ?? 'south'}</td>
-                      <td className="num">{formatMm(plane.ridgeWidthMm ?? plane.widthMm)}</td>
-                      <td className="num">{formatAreaM2(planeAreaMm2(plane))}</td>
+                      <td className="num" data-label="Width">{plane.widthMm} mm</td>
+                      <td className="num" data-label="Slope length">{plane.lengthMm} mm</td>
+                      <td className="num" data-label="Pitch">{microToDeg(plane.pitchMicrodeg).toFixed(1)}°</td>
+                      <td data-label="Falls">{plane.fall ?? 'south'}</td>
+                      <td className="num" data-label="Ridge">{formatMm(plane.ridgeWidthMm ?? plane.widthMm)}</td>
+                      <td className="num" data-label="Overhang">{planeOverhangMm(plane)} mm</td>
+                      <td className="num" data-label="Area">{formatAreaM2(planeAreaMm2(plane))}</td>
                       <td className="actions">
                         <button
                           type="button"
@@ -366,21 +383,33 @@ export function RoofTab({ job, planes, flashings, computation }: JobTabProps) {
             </div>
           ) : (
             <div className="table-wrap">
-              <table className="data">
+              <table className="data stack">
                 <thead>
                   <tr>
                     <th>Type</th>
-                    <th className="num">Length</th>
+                    <th className="num">Run</th>
+                    <th className="num">Lap</th>
+                    <th className="num">Order</th>
                     <th>Source</th>
                     <th />
                   </tr>
                 </thead>
                 <tbody>
-                  {flashings.map((flashing) => (
-                    <tr key={flashing.id}>
+                  {flashings.map((flashing) => {
+                    const quantity = calculateFlashing(flashing.kind, flashing.lengthMm);
+                    return (
+                    <tr key={flashing.id} title={quantity.note}>
                       <td className="cell-strong">{labelForFlashing(flashing.kind)}</td>
-                      <td className="num">{formatMm(flashing.lengthMm)}</td>
-                      <td>
+                      <td className="num" data-label="Run">{formatMm(quantity.baseMm)}</td>
+                      <td className="num" data-label="Lap">
+                        {quantity.allowanceBp === null ? (
+                          <span className="faint small">not set</span>
+                        ) : (
+                          `${formatMm(quantity.lapMm)} (${(quantity.allowanceBp / 100).toFixed(1)}%)`
+                        )}
+                      </td>
+                      <td className="num cell-strong" data-label="Order">{formatMm(quantity.totalMm)}</td>
+                      <td data-label="Source">
                         <Badge tone={flashing.source === 'DERIVED' ? 'info' : 'neutral'}>
                           {flashing.source === 'DERIVED' ? 'Derived' : 'Measured'}
                         </Badge>
@@ -391,7 +420,8 @@ export function RoofTab({ job, planes, flashings, computation }: JobTabProps) {
                         </button>
                       </td>
                     </tr>
-                  ))}
+                    );
+                  })}
                 </tbody>
               </table>
             </div>
@@ -454,8 +484,24 @@ export function RoofTab({ job, planes, flashings, computation }: JobTabProps) {
                   />
                 </Field>
               </div>
+              <Field
+                label="Eave overhang"
+                hint="Blank uses the job's gutter overhang. Applies at this plane's eave only."
+              >
+                <UnitInput
+                  unit="mm"
+                  value={selected.eaveOverhangMm ?? ''}
+                  placeholder={String(job.gutterOverhangMm)}
+                  onChange={(e) => {
+                    const raw = e.target.value.trim();
+                    if (raw === '') return actions.updatePlane(selected.id, { eaveOverhangMm: null });
+                    const next = Number(raw);
+                    if (Number.isFinite(next) && next >= 0) actions.updatePlane(selected.id, { eaveOverhangMm: Math.round(next) });
+                  }}
+                />
+              </Field>
               <div className="small faint">
-                Area {formatAreaM2(planeAreaMm2(selected))} · measured along the slope.
+                Area {formatAreaM2(planeAreaMm2(selected))} · sheeted, including the eave overhang.
               </div>
             </div>
           ) : (

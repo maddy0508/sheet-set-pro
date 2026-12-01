@@ -117,13 +117,13 @@ export function Dashboard() {
         <Stat label="Roof measured" value={formatAreaM2(totalArea)} hint="Across all captured planes" />
         <Stat
           accent
-          label="Realised profit"
+          label="Invoiced profit"
           value={profitKnown ? formatCents(realisedProfit) : '—'}
           hint={
             profitability.length === 0
               ? 'No invoiced jobs yet'
               : profitKnown
-                ? `Across ${profitability.length} invoiced job${profitability.length === 1 ? '' : 's'}, ex GST`
+                ? `Gross margin on ${profitability.length} invoiced job${profitability.length === 1 ? '' : 's'}, ex GST, from estimated costs`
                 : 'Labour cost not recorded'
           }
         />
@@ -172,7 +172,7 @@ export function Dashboard() {
               />
             ) : (
               <div className="table-wrap">
-                <table className="data">
+                <table className="data stack">
                   <thead>
                     <tr>
                       <th>Job</th>
@@ -202,13 +202,13 @@ export function Dashboard() {
                               {job.jobNumber} {job.sourceType !== 'REAL' && `· ${job.sourceType}`}
                             </span>
                           </td>
-                          <td>{customer?.name ?? '—'}</td>
-                          <td className="num">{planes.length}</td>
-                          <td className="num">{area > 0 ? formatAreaM2(area) : '—'}</td>
-                          <td>
+                          <td data-label="Customer">{customer?.name ?? '—'}</td>
+                          <td className="num" data-label="Planes">{planes.length}</td>
+                          <td className="num" data-label="Area">{area > 0 ? formatAreaM2(area) : '—'}</td>
+                          <td data-label="Status">
                             <JobStatusBadge status={job.status} />
                           </td>
-                          <td className="actions">
+                          <td className="actions chevron">
                             <IconArrowRight size={14} className="faint" />
                           </td>
                         </tr>

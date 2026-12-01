@@ -672,11 +672,41 @@ button {
 
 .table-wrap {
   overflow-x: auto;
+  overscroll-behavior-x: contain;
+}
+
+/* A wide data table on a phone scrolls sideways; without a visible bar the extra columns look
+   like they were never there. */
+@media (max-width: 520px) {
+  .table-wrap {
+    scrollbar-width: thin;
+  }
+  .table-wrap::-webkit-scrollbar {
+    height: 6px;
+  }
+  .table-wrap::-webkit-scrollbar-thumb {
+    background: var(--ink-500);
+    border-radius: 3px;
+  }
+  .table-wrap::-webkit-scrollbar-track {
+    background: transparent;
+  }
 }
 table.data {
   width: 100%;
   border-collapse: collapse;
   font-size: 13px;
+}
+
+/* The nine-column planes table was 62 px wider than its card at 1440 px, so one column sat behind
+   a scrollbar on a screen with room to spare. Wide screens give the horizontal padding back; no
+   table ever gets wider from this, only the ones that were cramped get the room. */
+@media (min-width: 1280px) {
+  table.data thead th,
+  table.data tbody td {
+    padding-left: 12px;
+    padding-right: 12px;
+  }
 }
 table.data thead th {
   text-align: left;
@@ -791,6 +821,23 @@ tr.row-clickable {
 }
 .tabs::-webkit-scrollbar {
   display: none;
+}
+.tabs[data-fade='end'] {
+  mask-image: linear-gradient(to right, #000 0, #000 calc(100% - 26px), transparent 100%);
+}
+.tabs[data-fade='both'] {
+  mask-image: linear-gradient(to right, transparent 0, #000 26px, #000 calc(100% - 26px), transparent 100%);
+}
+/* A wide screen has room for every tab; wrapping beats hiding two of them behind a fade. */
+@media (min-width: 1181px) {
+  .tabs {
+    flex-wrap: wrap;
+    overflow-x: visible;
+  }
+}
+/* Clears the sticky topbar when a tab change scrolls the strip into view. */
+.tabs-anchor {
+  scroll-margin-top: 68px;
 }
 .tab {
   appearance: none;
@@ -993,6 +1040,15 @@ tr.row-clickable {
 
 /* Roof canvas */
 
+/* The drawing surface is white; the default secondary button is almost invisible on it. */
+.outline-canvas .btn {
+  background: rgba(11, 17, 23, 0.88);
+  border-color: rgba(255, 255, 255, 0.24);
+  color: #fff;
+  min-width: 44px;
+  min-height: 44px;
+}
+
 .roof-stage {
   position: relative;
   border-radius: var(--radius);
@@ -1039,6 +1095,38 @@ tr.row-clickable {
 
 /* Document preview */
 
+.doc-viewport-wrap {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  min-width: 0;
+}
+.doc-toolbar {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12px;
+}
+.doc-toolbar .btn {
+  min-width: 34px;
+  justify-content: center;
+}
+.doc-zoom-value {
+  min-width: 46px;
+  text-align: center;
+  font-variant-numeric: tabular-nums;
+  color: var(--ink-100, #dbe4ec);
+}
+/* The page is fitted by default and magnified on demand; the wrapper scrolls, never the modal. */
+.doc-viewport {
+  overflow: auto;
+  overscroll-behavior: contain;
+  -webkit-overflow-scrolling: touch;
+  max-width: 100%;
+}
+.doc-scale {
+  transform-origin: top left;
+}
 .doc-preview {
   background: linear-gradient(180deg, #fbfcfd, #eef2f6);
   color: #16202a;
@@ -1053,11 +1141,15 @@ tr.row-clickable {
 }
 .doc-preview .doc-head {
   display: flex;
+  flex-wrap: wrap;
   justify-content: space-between;
   gap: 22px;
   padding-bottom: 16px;
   border-bottom: 2px solid #16202a;
   margin-bottom: 16px;
+}
+.doc-preview .doc-head > * {
+  min-width: 0;
 }
 .doc-preview .doc-meta {
   text-align: right;
@@ -1067,9 +1159,18 @@ tr.row-clickable {
 }
 .doc-preview .doc-table {
   width: 100%;
+  table-layout: fixed;
   border-collapse: collapse;
   font-size: 12px;
   margin-top: 6px;
+}
+.doc-preview .doc-table th:first-child,
+.doc-preview .doc-table td:first-child {
+  width: auto;
+  overflow-wrap: anywhere;
+}
+.doc-preview .doc-table .num {
+  width: 21%;
 }
 .doc-preview .doc-table th {
   text-align: left;
@@ -1091,7 +1192,7 @@ tr.row-clickable {
 }
 .doc-preview .doc-totals {
   margin-left: auto;
-  width: 290px;
+  width: min(290px, 100%);
   margin-top: 14px;
   font-size: 12px;
 }
@@ -1115,6 +1216,16 @@ tr.row-clickable {
   font-size: 10.5px;
   color: #4d5c69;
   line-height: 1.6;
+}
+
+@media (max-width: 520px) {
+  .doc-preview {
+    padding: 18px 16px;
+    font-size: 12px;
+  }
+  .doc-preview .doc-meta {
+    text-align: left;
+  }
 }
 
 /* Timeline */
@@ -1283,6 +1394,15 @@ tr.row-clickable {
   background: var(--danger-500);
 }
 
+.sync-chip-offline {
+  color: var(--steel-300);
+  border-color: rgba(255, 255, 255, 0.18);
+}
+
+.sync-chip-offline .sync-dot {
+  background: var(--warn-500);
+}
+
 @keyframes sync-pulse {
   0%, 100% { opacity: 1; }
   50% { opacity: 0.35; }
@@ -1327,8 +1447,24 @@ tr.row-clickable {
   .btn,
   .btn-sm,
   .tab,
-  .nav-link {
-    min-height: 40px;
+  .nav-link,
+  .select,
+  .input,
+  .input-unit {
+    min-height: 44px;
+  }
+  .icon-btn {
+    width: 44px;
+    height: 44px;
+  }
+  .crumbs a,
+  .crumbs button {
+    min-height: 44px;
+    display: inline-flex;
+    align-items: center;
+  }
+  .tabs-anchor {
+    scroll-margin-top: 76px;
   }
   .btn-sm {
     padding-left: 12px;
@@ -1356,28 +1492,101 @@ tr.row-clickable {
     justify-content: center;
   }
 
-  .doc-preview {
-    overflow-x: auto;
-  }
-  .doc-table {
-    min-width: 460px;
-  }
-
   .stat-value {
     font-size: 23px;
   }
 
-  /* iOS keeps a home bar over the bottom of the page. */
+  /* A title, a paragraph and a status badge side by side collapse the paragraph to a word per
+     line on a phone. Stack them instead. */
+  .card-head {
+    flex-direction: column;
+    align-items: stretch;
+    gap: 10px;
+  }
+  .card-head > * {
+    min-width: 0;
+  }
+
+  /* iOS keeps a home bar over the bottom of the page and a notch over the top. */
   .shell {
+    padding-top: env(safe-area-inset-top, 0px);
     padding-bottom: env(safe-area-inset-bottom, 0px);
+    padding-left: env(safe-area-inset-left, 0px);
+    padding-right: env(safe-area-inset-right, 0px);
   }
 }
 
 @media (max-width: 520px) {
+  /* A priced line has four columns; on a phone they became a horizontal scroll nobody noticed.
+     Each line is now its own block with labelled figures, so nothing sits off-screen. */
+  table.data.stack thead {
+    display: none;
+  }
+  table.data.stack,
+  table.data.stack tbody,
+  table.data.stack tr,
+  table.data.stack td {
+    display: block;
+    width: 100%;
+  }
+  table.data.stack tr {
+    padding: 10px 0;
+    border-bottom: 1px solid var(--line);
+  }
+  table.data.stack tr:last-child {
+    border-bottom: none;
+  }
+  table.data.stack td {
+    border: none;
+    padding: 2px 0;
+    text-align: left;
+  }
+  table.data.stack td[data-label] {
+    display: inline-block;
+    width: auto;
+    margin-right: 16px;
+  }
+  table.data.stack td[data-label]::before {
+    content: attr(data-label);
+    display: inline;
+    margin-right: 5px;
+    font-size: 10px;
+    letter-spacing: 0.09em;
+    text-transform: uppercase;
+    color: var(--text-faint);
+  }
+  table.data.stack td {
+    overflow-wrap: anywhere;
+  }
+  table.data.stack td[data-label] {
+    max-width: 100%;
+  }
+  table.data.stack td.actions {
+    text-align: left;
+    white-space: normal;
+    padding-top: 8px;
+  }
+  table.data.stack td.actions .btn + .btn {
+    margin-left: 8px;
+  }
+  /* The chevron only pointed along a wide row; the whole stacked block is the tap target. */
+  table.data.stack td.chevron {
+    display: none;
+  }
   .grid-2,
-  .grid-3,
-  .grid-4 {
+  .grid-3 {
     grid-template-columns: minmax(0, 1fr);
+  }
+  .grid-4 {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 10px;
+  }
+  .grid-4 .stat {
+    padding: 12px 13px;
+  }
+  .grid-4 .stat-value {
+    font-size: 20px;
+    margin-top: 6px;
   }
   .card-foot {
     flex-direction: column;

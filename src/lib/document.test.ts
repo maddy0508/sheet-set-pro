@@ -1,6 +1,6 @@
-import { inflateSync } from 'node:zlib';
+import { deflateSync, inflateSync } from 'node:zlib';
 import { describe, expect, it } from 'vitest';
-import { PDFDocument, PDFRawStream } from 'pdf-lib';
+import { PDFDict, PDFDocument, PDFName, PDFRawStream } from 'pdf-lib';
 import type { Company, Customer, Invoice, Job, Quote } from '@/data/types';
 import {
   captureInvoiceSnapshot,
@@ -10,7 +10,7 @@ import {
   quoteDocument,
   verifyDocument,
 } from '@/lib/document';
-import { renderPdf } from '@/lib/pdf';
+import { dataUrlBytes, documentLogo, loadBrandLogo, renderPdf } from '@/lib/pdf';
 
 const company: Company = {
   id: 'company-1',
@@ -171,7 +171,7 @@ describe('commercial documents', () => {
     expect(doc.notes.join(' ')).toContain('not for manufacture');
     expect(doc.lines[0].unverified).toBe(true);
     expect(doc.lines[1].unverified).toBe(false);
-    expect(doc.provenance).toEqual({ catalogueVerified: false, recordType: 'SYNTHETIC' });
+    expect(doc.provenance).toEqual({ catalogueVerified: false, catalogueRevision: null, recordType: 'SYNTHETIC' });
   });
 
   it('warns when GST registration is unconfirmed', () => {
@@ -397,5 +397,178 @@ describe('pdf rendering', () => {
     const bytes = await renderPdf(doc);
     const parsed = await PDFDocument.load(bytes);
     expect(parsed.getPageCount()).toBeGreaterThan(1);
+  });
+});
+
+function crc32(bytes: Uint8Array): number {
+  let crc = 0xffffffff;
+  for (const byte of bytes) {
+    crc ^= byte;
+    for (let bit = 0; bit < 8; bit += 1) crc = (crc >>> 1) ^ (0xedb88320 & -(crc & 1));
+  }
+  return (crc ^ 0xffffffff) >>> 0;
+}
+
+function pngChunk(type: string, data: Uint8Array): Uint8Array {
+  const out = new Uint8Array(12 + data.length);
+  const view = new DataView(out.buffer);
+  view.setUint32(0, data.length);
+  out.set(new TextEncoder().encode(type), 4);
+  out.set(data, 8);
+  view.setUint32(8 + data.length, crc32(out.subarray(4, 8 + data.length)));
+  return out;
+}
+
+/** A one-pixel RGB PNG, so the logo path is exercised without shipping a binary fixture. */
+function onePixelPng(): Uint8Array {
+  const header = new Uint8Array(13);
+  const view = new DataView(header.buffer);
+  view.setUint32(0, 1);
+  view.setUint32(4, 1);
+  header[8] = 8;
+  header[9] = 2;
+  const parts = [
+    new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]),
+    pngChunk('IHDR', header),
+    pngChunk('IDAT', new Uint8Array(deflateSync(new Uint8Array([0, 0x33, 0x55, 0x77])))),
+    pngChunk('IEND', new Uint8Array()),
+  ];
+  const bytes = new Uint8Array(parts.reduce((total, part) => total + part.length, 0));
+  let offset = 0;
+  for (const part of parts) {
+    bytes.set(part, offset);
+    offset += part.length;
+  }
+  return bytes;
+}
+
+function imageCount(document: PDFDocument): number {
+  let count = 0;
+  for (const page of document.getPages()) {
+    const xobjects = page.node.Resources()?.lookup(PDFName.of('XObject'));
+    if (xobjects instanceof PDFDict) count += xobjects.keys().length;
+  }
+  return count;
+}
+
+describe('the business logo on a document', () => {
+  it('is embedded, and the letterhead still carries the business name', async () => {
+    const doc = quoteDocument({ quote, job, customer, company, catalogueVerified: false });
+    const parsed = await PDFDocument.load(await renderPdf(doc, { logo: onePixelPng() }));
+
+    expect(imageCount(parsed)).toBe(1);
+    expect(pdfText(parsed)).toContain("Mitchell's Metal Roofing");
+  });
+
+  it('is left out entirely when there is none, leaving the document as it was', async () => {
+    const doc = quoteDocument({ quote, job, customer, company, catalogueVerified: false });
+    const without = await PDFDocument.load(await renderPdf(doc));
+    const explicitNull = await PDFDocument.load(await renderPdf(doc, { logo: null }));
+
+    expect(imageCount(without)).toBe(0);
+    expect(imageCount(explicitNull)).toBe(0);
+    expect(pdfText(explicitNull)).toBe(pdfText(without));
+  });
+
+  it('does not stop a quote going out when the file is not an image', async () => {
+    const doc = quoteDocument({ quote, job, customer, company, catalogueVerified: false });
+    const bytes = await renderPdf(doc, { logo: new TextEncoder().encode('not a png at all') });
+    const parsed = await PDFDocument.load(bytes);
+
+    expect(imageCount(parsed)).toBe(0);
+    expect(pdfText(parsed)).toContain('Q-0003');
+  });
+
+  it('pushes the letterhead down rather than drawing over it', async () => {
+    const doc = quoteDocument({ quote, job, customer, company, catalogueVerified: false });
+    const without = pdfText(await PDFDocument.load(await renderPdf(doc)));
+    const withLogo = pdfText(await PDFDocument.load(await renderPdf(doc, { logo: onePixelPng() })));
+
+    // The image placement operator is the only addition; every word is still there.
+    for (const word of without.split(/\s+/).filter((token) => /^[A-Za-z]/.test(token) && token.length > 3)) {
+      expect(withLogo).toContain(word);
+    }
+    expect(withLogo.length).toBeGreaterThan(without.length);
+  });
+});
+
+describe('the logo the business supplies', () => {
+  it('embeds a supplied PNG on the letterhead', async () => {
+    const bytes = onePixelPng();
+    expect(Array.from(bytes.subarray(0, 4))).toEqual([0x89, 0x50, 0x4e, 0x47]);
+
+    const doc = quoteDocument({ quote, job, customer, company, catalogueVerified: false });
+    const parsed = await PDFDocument.load(await renderPdf(doc, { logo: bytes }));
+    expect(imageCount(parsed)).toBe(1);
+    expect(pdfText(parsed)).toContain('Q-0003');
+  });
+
+  it('renders the letterhead without one when no artwork is installed', async () => {
+    // The artwork is supplied by the business (uploaded in Settings), not by the repository.
+    const installed = await loadBrandLogo();
+    expect(installed === null || installed.byteLength > 0).toBe(true);
+
+    const doc = quoteDocument({ quote, job, customer, company, catalogueVerified: false });
+    const parsed = await PDFDocument.load(await renderPdf(doc, { logo: installed }));
+    expect(pdfText(parsed)).toContain('Q-0003');
+    expect(pdfText(parsed)).toContain(company.displayName);
+  });
+});
+
+/** A one-pixel PNG, which is all the renderer needs to prove it embedded something. */
+const LOGO_DATA_URL =
+  'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==';
+
+describe('business details the operator can edit', () => {
+  const stated: Company = {
+    ...company,
+    legalName: "Mitchell's Metal Roofing Pty Ltd",
+    abn: '00000000000',
+    address: '1 Example Street, Bendigo VIC 3550',
+    phone: '03 5000 0000',
+    email: 'office@example.invalid',
+    website: 'https://example.invalid',
+    logoDataUrl: LOGO_DATA_URL,
+  };
+
+  it('prints the website under the contact line', () => {
+    const doc = quoteDocument({ quote: draftQuote, job, customer, company: stated, catalogueVerified: false });
+    expect(doc.business.detail).toContain('https://example.invalid');
+    expect(doc.business.detail[doc.business.detail.length - 1]).toBe('https://example.invalid');
+  });
+
+  it('captures the logo with the document and keeps it when the business changes later', () => {
+    const snapshot = captureQuoteSnapshot({ quote: draftQuote, job, customer, company: stated, catalogueVerified: false });
+    expect(snapshot.business.logoDataUrl).toBe(LOGO_DATA_URL);
+
+    const issued: Quote = { ...draftQuote, snapshot, fingerprint: snapshot.fingerprint };
+    const afterRebrand = { ...stated, logoDataUrl: null, website: null, displayName: 'Rebranded Pty Ltd' };
+    const doc = quoteDocument({ quote: issued, job, customer, company: afterRebrand, catalogueVerified: false });
+
+    expect(doc.business.logoDataUrl).toBe(LOGO_DATA_URL);
+    expect(doc.business.detail).toContain('https://example.invalid');
+    expect(doc.business.name).toBe("Mitchell's Metal Roofing");
+  });
+
+  it('falls back to the bundled logo for a document issued before a logo was set', () => {
+    const legacy = { ...quote.snapshot!, business: { name: 'Old', detail: [] } };
+    const doc = quoteDocument({ quote: { ...quote, snapshot: legacy }, job, customer, company, catalogueVerified: false });
+    expect(doc.business.logoDataUrl).toBeUndefined();
+  });
+
+  it('reads a stored logo back as bytes and refuses anything that is not an image', () => {
+    const bytes = dataUrlBytes(LOGO_DATA_URL)!;
+    expect(Array.from(bytes.subarray(0, 4))).toEqual([0x89, 0x50, 0x4e, 0x47]);
+    expect(dataUrlBytes('data:text/plain;base64,aGVsbG8=')).toBeNull();
+    expect(dataUrlBytes('https://example.invalid/logo.png')).toBeNull();
+    expect(dataUrlBytes('data:image/png;base64,***')).toBeNull();
+  });
+
+  it('gives the renderer the logo the document was issued with', async () => {
+    const doc = quoteDocument({ quote: draftQuote, job, customer, company: stated, catalogueVerified: false });
+    const bytes = await documentLogo(doc);
+    expect(bytes && bytes.byteLength).toBeGreaterThan(0);
+    const parsed = await PDFDocument.load(await renderPdf(doc, { logo: bytes }));
+    expect(imageCount(parsed)).toBe(1);
   });
 });

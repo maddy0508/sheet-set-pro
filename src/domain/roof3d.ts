@@ -16,6 +16,7 @@
  */
 import { NumericError, mulDivRound } from './units';
 import { MICRO_UNIT, cosMicro, sinMicro } from './trig';
+import { hipFactorMicro, slopeFactorMicro, slopeLengthMm } from './pitch';
 
 /** The direction water runs off a plane: the eave is the low edge. */
 export type Fall = 'north' | 'south' | 'east' | 'west';
@@ -37,6 +38,8 @@ export type RoofPlaneInput = {
   fall: Fall;
   /** Ridge length across the slope. Shorter than the eave width makes a hip end. */
   ridgeWidthMm?: number | null;
+  /** Horizontal projection of the sheet past the eave. Zero means "measured to the fascia". */
+  eaveOverhangMm?: number | null;
 };
 
 export type Vec3 = { xMm: number; yMm: number; zMm: number };
@@ -54,11 +57,19 @@ export type RoofSurface = {
   /** Vertical rise from eave to ridge, millimetres. */
   riseMm: number;
   ridgeWidthMm: number;
-  /** Surface area measured on the slope. */
+  /** Surface area measured on the slope, including the gutter overhang strip. */
   slopeAreaMm2: number;
-  /** Area of the shadow the plane casts on plan. */
+  /** Area of the shadow the sheeted surface casts on plan, including the overhang. */
   planAreaMm2: number;
-  /** Ridge start, ridge end, eave end, eave start. */
+  /** Gutter overhang applied to this plane's eave, in millimetres of horizontal projection. */
+  overhangMm: number;
+  /** Horizontal run from ridge to the sheet edge: `runMm + overhangMm`. */
+  sheetRunMm: number;
+  /** Sheeted length along the slope: `(runMm + overhangMm) x slope factor`. */
+  sheetLengthMm: number;
+  /** Slope factor used, in millionths. */
+  slopeFactorMicro: number;
+  /** Ridge start, ridge end, eave end, eave start of the sheeted surface. */
   corners: [Vec3, Vec3, Vec3, Vec3];
 };
 
@@ -146,6 +157,43 @@ export function planeFootprint(plane: RoofPlaneInput): Footprint {
   };
 }
 
+/** The overhang this plane carries: its own value, or none. */
+export function effectiveOverhangMm(plane: RoofPlaneInput): number {
+  const value = plane.eaveOverhangMm ?? 0;
+  return Number.isFinite(value) && value > 0 ? Math.round(value) : 0;
+}
+
+/** Horizontal run from the ridge to the sheet edge: the building run plus the overhang. */
+export function sheetRunMm(plane: RoofPlaneInput): number {
+  return planRunMm(plane.lengthMm, plane.pitchMicrodeg) + effectiveOverhangMm(plane);
+}
+
+/** Sheeted length up the slope, measured on the roof surface. */
+export function sheetLengthMm(plane: RoofPlaneInput): number {
+  return slopeLengthMm(sheetRunMm(plane), plane.pitchMicrodeg);
+}
+
+/**
+ * The footprint of the sheeted surface: the building footprint plus the gutter overhang on
+ * the eave side only. Drawings, extents and areas use this; overlap checks keep the building
+ * footprint so a 50 mm gutter is not mistaken for two planes fighting over the same ground.
+ */
+export function planeSheetFootprint(plane: RoofPlaneInput): Footprint {
+  const footprint = planeFootprint(plane);
+  const overhang = effectiveOverhangMm(plane);
+  if (overhang === 0) return footprint;
+  switch (plane.fall) {
+    case 'south':
+      return { ...footprint, maxYMm: footprint.maxYMm + overhang };
+    case 'north':
+      return { ...footprint, minYMm: footprint.minYMm - overhang };
+    case 'east':
+      return { ...footprint, maxXMm: footprint.maxXMm + overhang };
+    case 'west':
+      return { ...footprint, minXMm: footprint.minXMm - overhang };
+  }
+}
+
 /** Ridge width actually used: the eave width unless a hip end narrows it. */
 export function effectiveRidgeWidthMm(plane: RoofPlaneInput): number {
   if (plane.ridgeWidthMm === null || plane.ridgeWidthMm === undefined) return plane.widthMm;
@@ -207,6 +255,22 @@ function intSqrt(value: number): number {
   return Number(x);
 }
 
+/** Plan distance between two points, in whole millimetres. */
+export function segmentLengthMm(from: PlanPoint, to: PlanPoint): number {
+  const dx = to.xMm - from.xMm;
+  const dy = to.yMm - from.yMm;
+  return intSqrt(dx * dx + dy * dy);
+}
+
+/** Closed-perimeter length of a plan polygon, in whole millimetres. */
+export function polygonPerimeterMm(points: PlanPoint[]): number {
+  let total = 0;
+  for (let index = 0; index < points.length; index += 1) {
+    total += segmentLengthMm(points[index], points[(index + 1) % points.length]);
+  }
+  return total;
+}
+
 function distanceMm(from: Vec3, to: Vec3): number {
   const dx = to.xMm - from.xMm;
   const dy = to.yMm - from.yMm;
@@ -215,7 +279,7 @@ function distanceMm(from: Vec3, to: Vec3): number {
 }
 
 /** Area of a plan polygon (shoelace), so a hip end counts as the triangle it is. */
-function polygonAreaMm2(points: PlanPoint[]): number {
+export function polygonAreaMm2(points: PlanPoint[]): number {
   let sum = 0;
   for (let i = 0; i < points.length; i += 1) {
     const current = points[i];
@@ -261,6 +325,39 @@ function planeCorners(plane: RoofPlaneInput): [PlanPoint, PlanPoint, PlanPoint, 
         { xMm: minXMm, yMm: minYMm },
       ];
   }
+}
+
+/**
+ * The sheeted outline in plan.
+ *
+ * The sheet runs past the eave by the overhang, and the rake edges of the sheet continue the
+ * building's rake lines — so each eave corner moves out *along its own rake*, not straight
+ * down the fall. On a hip end that widens the eave by the overhang at each end, which is what
+ * makes the sheeted plan the building rectangle plus a band on every eave, corners included.
+ */
+export function planeSheetCorners(plane: RoofPlaneInput): [PlanPoint, PlanPoint, PlanPoint, PlanPoint] {
+  const [ridgeStart, ridgeEnd, eaveEnd, eaveStart] = planeCorners(plane);
+  const overhang = effectiveOverhangMm(plane);
+  if (overhang === 0) return [ridgeStart, ridgeEnd, eaveEnd, eaveStart];
+
+  const alongFall = (dx: number, dy: number) =>
+    plane.fall === 'east' || plane.fall === 'west' ? Math.abs(dx) : Math.abs(dy);
+
+  const extend = (ridge: PlanPoint, eave: PlanPoint): PlanPoint => {
+    const dx = eave.xMm - ridge.xMm;
+    const dy = eave.yMm - ridge.yMm;
+    const span = alongFall(dx, dy);
+    if (span <= 0) return eave;
+    const scale = overhang / span;
+    return { xMm: eave.xMm + Math.round(dx * scale), yMm: eave.yMm + Math.round(dy * scale) };
+  };
+
+  return [ridgeStart, ridgeEnd, extend(ridgeEnd, eaveEnd), extend(ridgeStart, eaveStart)];
+}
+
+/** Plan area of the sheeted surface, overhang included. */
+export function planeSheetPlanAreaMm2(plane: RoofPlaneInput): number {
+  return polygonAreaMm2(planeSheetCorners(plane));
 }
 
 function planeSides(plane: RoofPlaneInput, planeIndex: number): Side[] {
@@ -332,7 +429,8 @@ export function buildRoofModel(planes: RoofPlaneInput[]): RoofModel {
   for (const plane of planes) {
     const runMm = planRunMm(plane.lengthMm, plane.pitchMicrodeg);
     const riseMm = planRiseMm(plane.lengthMm, plane.pitchMicrodeg);
-    const footprint = planeFootprint(plane);
+    const footprint = planeSheetFootprint(plane);
+    const overhangMm = effectiveOverhangMm(plane);
     if (plane.lengthMm > 0 && runMm <= 0) {
       issues.push({
         ruleId: 'GEO-023',
@@ -341,7 +439,9 @@ export function buildRoofModel(planes: RoofPlaneInput[]): RoofModel {
         subjectRef: plane.ref,
       });
     }
-    const plan = planeCorners(plane);
+    const plan = planeSheetCorners(plane);
+    // z is measured from the eave datum at the fascia, so a sheet that runs past the eave
+    // continues below it: the corner is negative by the overhang's own rise.
     const corner = (point: PlanPoint): Vec3 => ({
       xMm: point.xMm,
       yMm: point.yMm,
@@ -357,9 +457,19 @@ export function buildRoofModel(planes: RoofPlaneInput[]): RoofModel {
       runMm,
       riseMm,
       ridgeWidthMm: effectiveRidgeWidthMm(plane),
-      // A hip end is a trapezoid: half the eave-plus-ridge width over the slope length.
-      slopeAreaMm2: mulDivRound(plane.widthMm + effectiveRidgeWidthMm(plane), plane.lengthMm, 2),
+      // Roof area is the adjusted plan area times this plane's slope factor: the shadow the
+      // sheeted surface casts, taken up the slope. With no overhang the plane is its own
+      // shadow and the trapezoid formula is exact, so that is used instead of a round trip
+      // through the plan run.
+      slopeAreaMm2:
+        overhangMm === 0
+          ? mulDivRound(plane.widthMm + effectiveRidgeWidthMm(plane), plane.lengthMm, 2)
+          : mulDivRound(polygonAreaMm2(plan), slopeFactorMicro(plane.pitchMicrodeg), 1_000_000),
       planAreaMm2: polygonAreaMm2(plan),
+      overhangMm,
+      sheetRunMm: runMm + overhangMm,
+      sheetLengthMm: slopeLengthMm(runMm + overhangMm, plane.pitchMicrodeg),
+      slopeFactorMicro: slopeFactorMicro(plane.pitchMicrodeg),
       corners: [corner(plan[0]), corner(plan[1]), corner(plan[2]), corner(plan[3])],
     });
     sidesByPlane.push(planeSides(plane, surfaces.length - 1));
@@ -642,10 +752,36 @@ export function sheetBoundaryLines(plane: RoofPlaneInput, coverMm: number): { fr
   return lines;
 }
 
-/** Flashing runs the model can justify, in the order the trade quotes them. */
-export function suggestFlashings(model: RoofModel): { kind: FlashableEdgeKind; lengthMm: number }[] {
-  return FLASHABLE_EDGE_KINDS.filter((kind) => model.totals[kind] > 0).map((kind) => ({
+/**
+ * Flashing runs the model can justify, in the order the trade quotes them.
+ *
+ * A hip or barge capping runs to the corner of the gutter, not to the fascia, so where a
+ * plane has a gutter overhang the capping is extended past the eave by that overhang: up the
+ * hip at the hip's own incline, up the rake at the plane's pitch. A ridge, valley, apron or
+ * eave is a line at or below the eave and is not extended.
+ */
+export function suggestFlashings(
+  model: RoofModel,
+  overhangFor?: (planeRef: string) => number,
+): { kind: FlashableEdgeKind; lengthMm: number }[] {
+  const runFor = (kind: RoofEdgeKind, edge: RoofEdge): number => {
+    if (!overhangFor || (kind !== 'hip' && kind !== 'barge')) return edge.lengthMm;
+    const ref = edge.planes[0];
+    const surface = model.surfaces.find((candidate) => candidate.ref === ref);
+    const overhangMm = Math.max(0, Math.round(overhangFor(ref)));
+    if (!surface || overhangMm === 0) return edge.lengthMm;
+    const extension =
+      kind === 'hip'
+        ? mulDivRound(overhangMm, hipFactorMicro(surface.pitchMicrodeg), 1_000_000)
+        : slopeLengthMm(overhangMm, surface.pitchMicrodeg);
+    return edge.lengthMm + extension;
+  };
+
+  const totals: Record<RoofEdgeKind, number> = { ridge: 0, hip: 0, valley: 0, eave: 0, barge: 0, apron: 0, seam: 0 };
+  for (const edge of model.edges) totals[edge.kind] += runFor(edge.kind, edge);
+
+  return FLASHABLE_EDGE_KINDS.filter((kind) => totals[kind] > 0).map((kind) => ({
     kind,
-    lengthMm: model.totals[kind],
+    lengthMm: totals[kind],
   }));
 }

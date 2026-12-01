@@ -21,3 +21,15 @@ SSP-0*.md
 # Python bytecode from the automation controller tests
 __pycache__/
 *.pyc
+
+__pycache__/
+*.pyc
+.venv/
+
+# Capacitor copies the web build into each native project on every sync.
+android/app/src/main/assets/public/
+android/app/src/main/assets/capacitor.config.json
+android/app/src/main/assets/capacitor.plugins.json
+ios/App/App/public/
+ios/App/App/capacitor.config.json
+ios/App/CapApp-SPM/Package.resolved

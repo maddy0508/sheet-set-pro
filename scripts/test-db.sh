@@ -36,6 +36,9 @@ run_sql "${DB_NAME}" "${ROOT}/supabase/tests/harness.sql" >/dev/null
 echo "Running access-control and history suite…"
 run_sql "${DB_NAME}" "${ROOT}/supabase/tests/rls_test.sql"
 
+echo "Running catalogue verification suite…"
+run_sql "${DB_NAME}" "${ROOT}/supabase/tests/catalogue_verification_test.sql"
+
 echo "Running commercial integrity suite…"
 run_sql "${DB_NAME}" "${ROOT}/supabase/tests/commercial_integrity_test.sql"
 
@@ -44,6 +47,9 @@ run_sql "${DB_NAME}" "${ROOT}/supabase/tests/atomic_save_test.sql"
 
 echo "Running approval provenance suite…"
 run_sql "${DB_NAME}" "${ROOT}/supabase/tests/approval_integrity_test.sql"
+
+echo "Running approval binding suite…"
+run_sql "${DB_NAME}" "${ROOT}/supabase/tests/approval_binding_test.sql"
 
 echo "Running allocation concurrency test…"
 SSP_TEST_DB="${DB_NAME}" bash "${ROOT}/supabase/tests/allocation_concurrency_test.sh"

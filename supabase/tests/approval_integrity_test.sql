@@ -27,6 +27,30 @@ values (
 )
 on conflict (id) do nothing;
 
+-- The revision and calculation the approval must name. Created as the owner, because the
+-- constraints are what this suite is about, not the policies.
+insert into public.roof_geometry_revisions (
+  id, business_id, job_id, revision, state, outline, planes, provenance, fingerprint, accepted_at
+) values (
+  'e0000000-0000-4000-8000-0000000000b1',
+  '00000000-0000-4000-8000-000000000001',
+  'd0000000-0000-4000-8000-0000000000a1',
+  1, 'ACCEPTED', '[]'::jsonb, '[]'::jsonb, '{}'::jsonb, 'revision-1', '2026-11-29T00:00:00.000Z'
+)
+on conflict (id) do nothing;
+
+insert into public.calc_snapshots (
+  id, business_id, job_id, input_fingerprint, output_fingerprint, engine_version,
+  total_sheets, total_sheet_length_mm, area_mm2, blocking_issues, executed_in, geometry_revision_id
+) values (
+  'f0000000-0000-4000-8000-0000000000c1',
+  '00000000-0000-4000-8000-000000000001',
+  'd0000000-0000-4000-8000-0000000000a1',
+  '0123456789abcdef', 'fedcba9876543210', 'test/1', 10, 20000, 10000000, 0, 'client',
+  'e0000000-0000-4000-8000-0000000000b1'
+)
+on conflict (id) do nothing;
+
 select tests.record(
   'jobs record when and for which geometry approval was given',
   exists (
@@ -89,29 +113,77 @@ select tests.expect_error(
   'jobs_approval_provenance'
 );
 
-select tests.expect_error(
-  'an unapproved job cannot keep a stale approval fingerprint',
-  $q$insert into public.jobs (
-       business_id, customer_id, job_number, title, source_type,
-       operator_approved, operator_approved_fingerprint
-     ) values (
-       '00000000-0000-4000-8000-000000000001',
-       'c0000000-0000-4000-8000-0000000000a1',
-       'J-4005', 'Withdrawn but still fingerprinted', 'TEST', false, '0123456789abcdef'
-     )$q$,
-  'jobs_approval_provenance'
-);
-
+-- A withdrawn approval keeps its timestamp and fingerprint as the trace of what was approved;
+-- it just cannot keep a binding, so it can never release anything.
 insert into public.jobs (
   id, business_id, customer_id, job_number, title, source_type,
   operator_approved, operator_approved_at, operator_approved_fingerprint
 ) values (
+  'd0000000-0000-4000-8000-0000000000a3',
+  '00000000-0000-4000-8000-000000000001',
+  'c0000000-0000-4000-8000-0000000000a1',
+  'J-4005', 'Withdrawn but still fingerprinted', 'TEST', false, '2026-11-29T00:00:00.000Z', '0123456789abcdef'
+);
+
+select tests.expect_count(
+  'a withdrawn approval keeps its trace without being able to release',
+  $q$select 1 from public.jobs
+      where id = 'd0000000-0000-4000-8000-0000000000a3'
+        and operator_approved = false
+        and operator_approved_at is not null
+        and operator_approved_fingerprint = '0123456789abcdef'
+        and operator_approved_revision_id is null$q$,
+  1
+);
+
+select tests.expect_error(
+  'an unapproved job cannot keep a revision binding',
+  $q$insert into public.jobs (
+       business_id, customer_id, job_number, title, source_type,
+       operator_approved, operator_approved_revision_id
+     ) values (
+       '00000000-0000-4000-8000-000000000001',
+       'c0000000-0000-4000-8000-0000000000a1',
+       'J-4005b', 'Unapproved but bound', 'TEST', false, 'e0000000-0000-4000-8000-0000000000b1'
+     )$q$,
+  'jobs_approval_provenance'
+);
+
+insert into public.jobs (id, business_id, customer_id, job_number, title, source_type)
+values (
   'd0000000-0000-4000-8000-0000000000a2',
   '00000000-0000-4000-8000-000000000001',
   'c0000000-0000-4000-8000-0000000000a1',
-  'J-4006', 'Properly approved', 'TEST',
-  true, '2026-11-29T00:00:00.000Z', '0123456789abcdef'
+  'J-4006', 'Properly approved', 'TEST'
 );
+
+insert into public.roof_geometry_revisions (
+  id, business_id, job_id, revision, state, outline, planes, provenance, fingerprint, accepted_at
+) values (
+  'e0000000-0000-4000-8000-0000000000b2',
+  '00000000-0000-4000-8000-000000000001',
+  'd0000000-0000-4000-8000-0000000000a2',
+  1, 'ACCEPTED', '[]'::jsonb, '[]'::jsonb, '{}'::jsonb, 'revision-1', '2026-11-29T00:00:00.000Z'
+);
+
+insert into public.calc_snapshots (
+  id, business_id, job_id, input_fingerprint, output_fingerprint, engine_version,
+  total_sheets, total_sheet_length_mm, area_mm2, blocking_issues, executed_in, geometry_revision_id
+) values (
+  'f0000000-0000-4000-8000-0000000000c2',
+  '00000000-0000-4000-8000-000000000001',
+  'd0000000-0000-4000-8000-0000000000a2',
+  '0123456789abcdef', 'fedcba9876543210', 'test/1', 10, 20000, 10000000, 0, 'client',
+  'e0000000-0000-4000-8000-0000000000b2'
+);
+
+update public.jobs
+   set operator_approved = true,
+       operator_approved_at = '2026-11-29T00:00:00.000Z',
+       operator_approved_fingerprint = '0123456789abcdef',
+       operator_approved_revision_id = 'e0000000-0000-4000-8000-0000000000b2',
+       operator_approved_snapshot_id = 'f0000000-0000-4000-8000-0000000000c2'
+ where id = 'd0000000-0000-4000-8000-0000000000a2';
 
 select tests.expect_count(
   'an approval that names its geometry and time is accepted',
@@ -147,6 +219,8 @@ select public.save_workspace(
       "operator_approved": true,
       "operator_approved_at": "2026-11-29T01:02:03.000Z",
       "operator_approved_fingerprint": "fedcba9876543210",
+      "operator_approved_revision_id": "e0000000-0000-4000-8000-0000000000b1",
+      "operator_approved_snapshot_id": "f0000000-0000-4000-8000-0000000000c1",
       "created_at": "2026-11-29T00:00:00.000Z",
       "updated_at": "2026-11-29T00:00:00.000Z"
     }]
@@ -160,7 +234,9 @@ select tests.expect_count(
       where id = 'd0000000-0000-4000-8000-0000000000a1'
         and operator_approved = true
         and operator_approved_at = '2026-11-29T01:02:03.000Z'
-        and operator_approved_fingerprint = 'fedcba9876543210'$q$,
+        and operator_approved_fingerprint = 'fedcba9876543210'
+        and operator_approved_revision_id = 'e0000000-0000-4000-8000-0000000000b1'
+        and operator_approved_snapshot_id = 'f0000000-0000-4000-8000-0000000000c1'$q$,
   1
 );
 
@@ -199,7 +275,8 @@ select tests.expect_count(
       where id = 'd0000000-0000-4000-8000-0000000000a1'
         and operator_approved = true
         and operator_approved_at = '2026-11-29T01:02:03.000Z'
-        and operator_approved_fingerprint = 'fedcba9876543210'$q$,
+        and operator_approved_fingerprint = 'fedcba9876543210'
+        and operator_approved_revision_id = 'e0000000-0000-4000-8000-0000000000b1'$q$,
   1
 );
 

@@ -96,7 +96,7 @@ export function MaterialsTab({ job, computation, profile }: JobTabProps) {
           </div>
         ) : (
           <div className="table-wrap">
-            <table className="data">
+            <table className="data stack">
               <thead>
                 <tr>
                   <th>Category</th>
@@ -110,17 +110,19 @@ export function MaterialsTab({ job, computation, profile }: JobTabProps) {
               <tbody>
                 {lines.map((line, index) => (
                   <tr key={line.key}>
-                    <td className="small faint">{CATEGORY_LABEL[line.category] ?? line.category}</td>
+                    <td className="small faint" data-label="Category">{CATEGORY_LABEL[line.category] ?? line.category}</td>
                     <td>
                       <span className="cell-strong">{line.description}</span>
                       {line.note && <span className="cell-sub">{line.note}</span>}
                     </td>
-                    <td className="num">
+                    <td className="num" data-label="Quantity">
                       {(line.quantityMicro / 1_000_000).toLocaleString('en-AU', { maximumFractionDigits: 2 })} {line.unit}
                     </td>
-                    <td className="num">{line.unitPriceCents > 0 ? formatCents(line.unitPriceCents) : <span className="faint">—</span>}</td>
-                    <td className="num">{formatCents(lineTotals[index])}</td>
-                    <td>
+                    <td className="num" data-label="Unit price">
+                      {line.unitPriceCents > 0 ? formatCents(line.unitPriceCents) : <span className="faint">—</span>}
+                    </td>
+                    <td className="num" data-label="Line total">{formatCents(lineTotals[index])}</td>
+                    <td data-label="State">
                       {line.isPlaceholder ? <Badge tone="warn">Unverified</Badge> : <Badge tone="ok">Priced</Badge>}
                     </td>
                   </tr>

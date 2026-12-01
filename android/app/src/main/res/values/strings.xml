@@ -1,0 +1,7 @@
+<?xml version='1.0' encoding='utf-8'?>
+<resources>
+    <string name="app_name">Sheet Set Pro</string>
+    <string name="title_activity_main">Sheet Set Pro</string>
+    <string name="package_name">au.com.mitchellsmetalroofing.sheetsetpro</string>
+    <string name="custom_url_scheme">au.com.mitchellsmetalroofing.sheetsetpro</string>
+</resources>

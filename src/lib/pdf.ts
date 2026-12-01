@@ -27,11 +27,23 @@ function formatQty(qtyMicro: number): string {
   return (qtyMicro / 1_000_000).toLocaleString('en-AU', { maximumFractionDigits: 2 });
 }
 
+export type PdfOptions = {
+  /**
+   * The business logo, as PNG or JPEG bytes. Absent means the document is rendered with the
+   * business name alone, which is what an offline device without the asset gets — a missing logo
+   * must never stop a quote going out.
+   */
+  logo?: Uint8Array | null;
+};
+
+const LOGO_MAX_WIDTH = 150;
+const LOGO_MAX_HEIGHT = 56;
+
 /**
  * Renders a commercial document to PDF bytes. Text is wrapped by hand and pages are
  * added as needed, so a long bill of materials never runs off the page.
  */
-export async function renderPdf(doc: CommercialDocument): Promise<Uint8Array> {
+export async function renderPdf(doc: CommercialDocument, options: PdfOptions = {}): Promise<Uint8Array> {
   const { PDFDocument, StandardFonts, rgb } = await import('pdf-lib');
   const pdf = await PDFDocument.create();
   const regular = await pdf.embedFont(StandardFonts.Helvetica);
@@ -93,15 +105,37 @@ export async function renderPdf(doc: CommercialDocument): Promise<Uint8Array> {
   };
 
   // Letterhead
-  text(doc.business.name, { x: MARGIN, y: y - 16, size: 17, font: bold });
-  let leftY = y - 34;
+  let logoHeight = 0;
+  if (options.logo && options.logo.byteLength > 0) {
+    let image: Awaited<ReturnType<typeof pdf.embedPng>> | null = null;
+    try {
+      image = await pdf.embedPng(options.logo);
+    } catch {
+      try {
+        image = await pdf.embedJpg(options.logo);
+      } catch {
+        image = null;
+      }
+    }
+    if (image) {
+      const scale = Math.min(LOGO_MAX_WIDTH / image.width, LOGO_MAX_HEIGHT / image.height, 1);
+      const width = image.width * scale;
+      const height = image.height * scale;
+      page.drawImage(image, { x: MARGIN, y: y - height, width, height });
+      logoHeight = height + 10;
+    }
+  }
+
+  const letterheadY = y - logoHeight;
+  text(doc.business.name, { x: MARGIN, y: letterheadY - 16, size: 17, font: bold });
+  let leftY = letterheadY - 34;
   for (const line of doc.business.detail) {
     text(line, { x: MARGIN, y: leftY, size: 9, colour: muted });
     leftY -= 12;
   }
 
-  rightText(doc.heading, { xRight: MARGIN + CONTENT_WIDTH, y: y - 16, size: 15, font: bold });
-  let rightY = y - 34;
+  rightText(doc.heading, { xRight: MARGIN + CONTENT_WIDTH, y: letterheadY - 16, size: 15, font: bold });
+  let rightY = letterheadY - 34;
   const meta: string[] = [doc.number];
   if (doc.issuedAt) meta.push(`Issued ${formatDate(doc.issuedAt)}`);
   if (doc.validUntil) meta.push(`Valid until ${formatDate(doc.validUntil)}`);
@@ -273,9 +307,32 @@ export async function renderPdf(doc: CommercialDocument): Promise<Uint8Array> {
   return pdf.save({ useObjectStreams: false });
 }
 
+/**
+ * The logo that belongs on this document: the one captured when it was issued, or the asset
+ * shipped with the application for documents that predate an operator-supplied logo.
+ */
+export async function documentLogo(doc: CommercialDocument): Promise<Uint8Array | null> {
+  const stored = doc.business.logoDataUrl ? dataUrlBytes(doc.business.logoDataUrl) : null;
+  return stored ?? (await loadBrandLogo());
+}
+
+/** A `data:image/...;base64,...` URL as bytes. Anything else is not an image we can draw. */
+export function dataUrlBytes(dataUrl: string): Uint8Array | null {
+  const match = /^data:image\/(png|jpe?g);base64,([A-Za-z0-9+/=\s]+)$/.exec(dataUrl.trim());
+  if (!match) return null;
+  try {
+    const binary = atob(match[2].replace(/\s/g, ''));
+    const bytes = new Uint8Array(binary.length);
+    for (let index = 0; index < binary.length; index += 1) bytes[index] = binary.charCodeAt(index);
+    return bytes;
+  } catch {
+    return null;
+  }
+}
+
 /** Builds the PDF and hands it to the browser as a download. */
 export async function downloadPdf(doc: CommercialDocument): Promise<void> {
-  const bytes = await renderPdf(doc);
+  const bytes = await renderPdf(doc, { logo: await documentLogo(doc) });
   const buffer = bytes.slice().buffer as ArrayBuffer;
   const blob = new Blob([buffer], { type: 'application/pdf' });
   const url = URL.createObjectURL(blob);
@@ -286,4 +343,19 @@ export async function downloadPdf(doc: CommercialDocument): Promise<void> {
   anchor.click();
   anchor.remove();
   URL.revokeObjectURL(url);
+}
+
+/**
+ * Reads the logo shipped with the app. Anything that goes wrong — no asset, a cached miss while
+ * offline, a file that is not an image — returns null, and the document renders without it.
+ */
+export async function loadBrandLogo(): Promise<Uint8Array | null> {
+  try {
+    const base = import.meta.env.BASE_URL ?? '/';
+    const response = await fetch(`${base}branding/logo.png`);
+    if (!response.ok) return null;
+    return new Uint8Array(await response.arrayBuffer());
+  } catch {
+    return null;
+  }
 }

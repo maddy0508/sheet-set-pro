@@ -127,6 +127,54 @@ describe('the restore runner', () => {
     expect(written.activity[0].type).toBe('workspace.restored');
   });
 
+  it('refuses while changes on this device have not reached the database', async () => {
+    const apply = vi.fn(async () => ({ ok: true as const }));
+    const restore = createRestoreRunner({
+      current: empty,
+      mode: () => 'remote',
+      ready: () => true,
+      pendingWork: () => ({ queued: 2, conflicts: 0 }),
+      apply,
+    });
+
+    const outcome = await restore(createBackup(populated(), AT));
+    expect(outcome.ok).toBe(false);
+    if (outcome.ok) return;
+    expect(outcome.message).toMatch(/2 changes.*waiting/i);
+    expect(apply).not.toHaveBeenCalled();
+  });
+
+  it('refuses while an unresolved conflict is held, because a restore would bury it', async () => {
+    const apply = vi.fn(async () => ({ ok: true as const }));
+    const restore = createRestoreRunner({
+      current: empty,
+      mode: () => 'remote',
+      ready: () => true,
+      pendingWork: () => ({ queued: 0, conflicts: 1 }),
+      apply,
+    });
+
+    const outcome = await restore(createBackup(populated(), AT));
+    expect(outcome.ok).toBe(false);
+    if (outcome.ok) return;
+    expect(outcome.message).toMatch(/unresolved conflict/i);
+    expect(apply).not.toHaveBeenCalled();
+  });
+
+  it('restores once nothing is waiting', async () => {
+    const apply = vi.fn(async () => ({ ok: true as const }));
+    const restore = createRestoreRunner({
+      current: empty,
+      mode: () => 'remote',
+      ready: () => true,
+      pendingWork: () => ({ queued: 0, conflicts: 0 }),
+      apply,
+    });
+
+    await expect(restore(createBackup(populated(), AT))).resolves.toEqual({ ok: true });
+    expect(apply).toHaveBeenCalledTimes(1);
+  });
+
   it('refuses while the workspace is still loading, so nothing is judged against an empty one', async () => {
     const apply = vi.fn(async () => ({ ok: true as const }));
     const restore = createRestoreRunner({ current: empty, mode: () => 'remote', ready: () => false, apply });
