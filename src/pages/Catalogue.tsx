@@ -26,12 +26,15 @@ function blankProfile(): CatalogueProfile {
     id: `cat-${Date.now().toString(36)}`,
     manufacturer: '',
     name: '',
+    category: '',
     material: '',
     thicknessMm: null,
     coating: '',
+    weightKgPerM2: null,
     effectiveCoverMm: null,
     minPitchDeg: null,
     maxLengthMm: null,
+    minLengthMm: null,
     lapLongitudinalMm: null,
     lapTransverseMm: null,
     sheetPriceCentsPerM: null,
@@ -43,6 +46,7 @@ function blankProfile(): CatalogueProfile {
     sourceNote: '',
     sourceDocument: '',
     sourceRevision: '',
+    technicalNotes: '',
     verifiedAt: null,
     verifiedBy: '',
     revision: '1',
@@ -92,6 +96,13 @@ export function CataloguePage() {
     if (!draft) return;
     if (!draft.name.trim() || !draft.manufacturer.trim()) {
       setMessage({ tone: 'warn', text: 'A manufacturer and a product name are the minimum for a catalogue record.' });
+      return;
+    }
+    if (draft.minLengthMm !== null && draft.maxLengthMm !== null && draft.minLengthMm > draft.maxLengthMm) {
+      setMessage({
+        tone: 'warn',
+        text: 'The minimum sheet length cannot be longer than the maximum. Check both against the source document.',
+      });
       return;
     }
     const result = actions.saveProfile(draft);
@@ -307,6 +318,12 @@ export function CataloguePage() {
                       onChange={(event) => setDraft({ ...draft, name: event.target.value })}
                     />
                   </Field>
+                  <Field label="Product category" hint="As the manufacturer groups it, e.g. roofing sheet, flashing.">
+                    <TextInput
+                      value={draft.category}
+                      onChange={(event) => setDraft({ ...draft, category: event.target.value })}
+                    />
+                  </Field>
                 </div>
                 <div className="form-row three">
                   <Field label="Material">
@@ -326,6 +343,22 @@ export function CataloguePage() {
                     <TextInput
                       value={draft.coating}
                       onChange={(event) => setDraft({ ...draft, coating: event.target.value })}
+                    />
+                  </Field>
+                </div>
+                <div className="form-row three">
+                  <Field label="Weight per square metre" hint="As published for the finished sheet.">
+                    <UnitInput
+                      unit="kg/m²"
+                      value={draft.weightKgPerM2 ?? ''}
+                      onChange={(event) => setDraft({ ...draft, weightKgPerM2: numOrNull(event.target.value) })}
+                    />
+                  </Field>
+                  <Field label="Minimum sheet length">
+                    <UnitInput
+                      unit="mm"
+                      value={draft.minLengthMm ?? ''}
+                      onChange={(event) => setDraft({ ...draft, minLengthMm: numOrNull(event.target.value) })}
                     />
                   </Field>
                 </div>
@@ -429,6 +462,15 @@ export function CataloguePage() {
                     />
                   </Field>
                 </div>
+                <Field
+                  label="Technical notes"
+                  hint="Copied from the source document. Notes never replace a specification value."
+                >
+                  <TextArea
+                    value={draft.technicalNotes}
+                    onChange={(event) => setDraft({ ...draft, technicalNotes: event.target.value })}
+                  />
+                </Field>
                 <Field label="Notes" hint="Anything the operator needs to know about this product.">
                   <TextArea
                     value={draft.sourceNote}

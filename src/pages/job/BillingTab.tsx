@@ -522,7 +522,7 @@ export function BillingTab({ job, profile }: JobTabProps) {
           <div className="doc-preview">
             <div className="doc-head">
               <div>
-                <BrandLogo />
+                <BrandLogo src={previewDoc.business.logoDataUrl} />
                 <h2>{previewDoc.business.name}</h2>
                 <div className="small" style={{ marginTop: 4, color: '#4d5c69' }}>
                   {previewDoc.business.detail.map((line) => (

@@ -3,11 +3,14 @@ import type { CalcSnapshot, CatalogueProfile, CatalogueRevision, CatalogueSpecif
 export const REQUIRED_SPECIFICATIONS: { key: keyof CatalogueSpecification; label: string }[] = [
   { key: 'manufacturer', label: 'manufacturer' },
   { key: 'name', label: 'product name' },
+  { key: 'category', label: 'product category' },
   { key: 'material', label: 'material' },
   { key: 'thicknessMm', label: 'base metal thickness' },
+  { key: 'weightKgPerM2', label: 'weight per square metre' },
   { key: 'effectiveCoverMm', label: 'effective cover width' },
   { key: 'minPitchDeg', label: 'minimum pitch' },
   { key: 'maxLengthMm', label: 'maximum sheet length' },
+  { key: 'minLengthMm', label: 'minimum sheet length' },
   { key: 'lapLongitudinalMm', label: 'longitudinal lap' },
   { key: 'lapTransverseMm', label: 'transverse lap' },
   { key: 'fixingPerSheet', label: 'fixing rule' },
@@ -36,7 +39,8 @@ const isBlank = (value: unknown): boolean =>
 
 /** The specification values a calculation reads. Verification metadata is not part of it. */
 export function specificationOf(profile: CatalogueSpecification): CatalogueSpecification {
-  const { manufacturer, name, material, thicknessMm, coating, effectiveCoverMm, minPitchDeg, maxLengthMm } = profile;
+  const { manufacturer, name, category, material, thicknessMm, coating, weightKgPerM2 } = profile;
+  const { effectiveCoverMm, minPitchDeg, maxLengthMm, minLengthMm } = profile;
   const { lapLongitudinalMm, lapTransverseMm, sheetPriceCentsPerM, fixingPerSheet, flashingGirthMm } = profile;
   const {
     verificationState,
@@ -45,6 +49,7 @@ export function specificationOf(profile: CatalogueSpecification): CatalogueSpeci
     sourceNote,
     sourceDocument,
     sourceRevision,
+    technicalNotes,
     verifiedAt,
     verifiedBy,
     effectiveFrom,
@@ -52,12 +57,15 @@ export function specificationOf(profile: CatalogueSpecification): CatalogueSpeci
   return {
     manufacturer,
     name,
+    category,
     material,
     thicknessMm,
     coating,
+    weightKgPerM2,
     effectiveCoverMm,
     minPitchDeg,
     maxLengthMm,
+    minLengthMm,
     lapLongitudinalMm,
     lapTransverseMm,
     sheetPriceCentsPerM,
@@ -69,6 +77,7 @@ export function specificationOf(profile: CatalogueSpecification): CatalogueSpeci
     sourceNote,
     sourceDocument,
     sourceRevision,
+    technicalNotes,
     verifiedAt,
     verifiedBy,
     effectiveFrom,
@@ -171,6 +180,9 @@ export function nextRevisionLabel(current: string): string {
   return Number.isFinite(parsed) ? String(parsed + 1) : '1';
 }
 
+/** Set by the application, never by the operator, so they cannot make a revision on their own. */
+const DERIVED_SPECIFICATION_KEYS: (keyof CatalogueSpecification)[] = ['verificationState', 'verifiedAt', 'verifiedBy'];
+
 export type SpecificationEdit = Partial<Omit<CatalogueSpecification, 'verificationState' | 'verifiedAt'>>;
 
 export type EditResult = {
@@ -194,14 +206,13 @@ export function applyCatalogueEdit(
     throw new CatalogueError('An archived product cannot be edited. Restore it first.', 'archived');
   }
 
-  const merged: CatalogueSpecification = { ...specificationOf(profile), ...changes };
-  const changed = REQUIRED_SPECIFICATIONS.concat([
-    { key: 'coating', label: 'coating' },
-    { key: 'priceBasis', label: 'price basis' },
-    { key: 'sourceType', label: 'record type' },
-    { key: 'sourceNote', label: 'source note' },
-    { key: 'effectiveFrom', label: 'effective date' },
-  ]).some(({ key }) => JSON.stringify(merged[key]) !== JSON.stringify(specificationOf(profile)[key]));
+  const before = specificationOf(profile);
+  const merged: CatalogueSpecification = { ...before, ...changes };
+  // Every value the operator enters counts, so a field added later cannot be edited without a
+  // revision. The verification stamp is derived, not entered, so it is not part of the comparison.
+  const changed = (Object.keys(before) as (keyof CatalogueSpecification)[])
+    .filter((key) => !DERIVED_SPECIFICATION_KEYS.includes(key))
+    .some((key) => JSON.stringify(merged[key]) !== JSON.stringify(before[key]));
 
   if (!changed) return { profile, superseded: null };
 

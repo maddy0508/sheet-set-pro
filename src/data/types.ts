@@ -126,12 +126,17 @@ export type Measurement = {
 export type CatalogueSpecification = {
   manufacturer: string;
   name: string;
+  /** What kind of product this is, in the manufacturer's own words (e.g. "Roofing sheet"). */
+  category: string;
   material: string;
   thicknessMm: number | null;
   coating: string;
+  /** Mass of one square metre of finished sheet, as published by the manufacturer. */
+  weightKgPerM2: number | null;
   effectiveCoverMm: number | null;
   minPitchDeg: number | null;
   maxLengthMm: number | null;
+  minLengthMm: number | null;
   lapLongitudinalMm: number | null;
   lapTransverseMm: number | null;
   sheetPriceCentsPerM: number | null;
@@ -146,6 +151,8 @@ export type CatalogueSpecification = {
   /** Manufacturer document the specification was read from, and its own revision. */
   sourceDocument: string;
   sourceRevision: string;
+  /** Free text from the source document. Notes never stand in for a specification value. */
+  technicalNotes: string;
   /** Set only by an explicit operator verification. Cleared when the specification changes. */
   verifiedAt: string | null;
   verifiedBy: string;

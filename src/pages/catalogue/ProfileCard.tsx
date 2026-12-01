@@ -44,7 +44,14 @@ export function ProfileCard({
           <SourceBadge source={profile.sourceType} />
         </span>
       }
-      subtitle={`${profile.manufacturer} · revision ${profile.revision} · effective ${profile.effectiveFrom}`}
+      subtitle={[
+        profile.manufacturer,
+        profile.category || null,
+        `revision ${profile.revision}`,
+        `effective ${profile.effectiveFrom}`,
+      ]
+        .filter(Boolean)
+        .join(' · ')}
       action={
         <span style={{ display: 'flex', gap: 8 }}>
           <button type="button" className="btn btn-secondary btn-sm" onClick={actions.onOpen}>
@@ -93,6 +100,12 @@ export function ProfileCard({
         <span>Material: {profile.material || '—'}</span>
         <span>Thickness: {profile.thicknessMm === null ? '—' : `${profile.thicknessMm} mm`}</span>
         <span>Coating: {profile.coating || '—'}</span>
+        <span data-testid="profile-weight">
+          Weight: {profile.weightKgPerM2 === null ? '—' : `${profile.weightKgPerM2} kg/m²`}
+        </span>
+        <span data-testid="profile-min-length">
+          Min length: {profile.minLengthMm === null ? '—' : `${profile.minLengthMm} mm`}
+        </span>
         <span>Fixings: {profile.fixingPerSheet === null ? '—' : `${profile.fixingPerSheet} per sheet`}</span>
         <span>Flashing girth: {profile.flashingGirthMm === null ? '—' : `${profile.flashingGirthMm} mm`}</span>
       </div>

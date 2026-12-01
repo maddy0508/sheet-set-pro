@@ -23,12 +23,15 @@ function complete(overrides: Partial<CatalogueProfile> = {}): CatalogueProfile {
     id: 'cat-1',
     manufacturer: 'Example Roofing Pty Ltd',
     name: 'Example Corrugated 0.42',
+    category: 'Roofing sheet',
     material: 'Zinc/aluminium coated steel',
     thicknessMm: 0.42,
     coating: 'AZ150',
+    weightKgPerM2: 4.2,
     effectiveCoverMm: 762,
     minPitchDeg: 5,
     maxLengthMm: 8200,
+    minLengthMm: 600,
     lapLongitudinalMm: 0,
     lapTransverseMm: 150,
     sheetPriceCentsPerM: 2350,
@@ -40,6 +43,7 @@ function complete(overrides: Partial<CatalogueProfile> = {}): CatalogueProfile {
     sourceNote: 'Read from the printed installation manual.',
     sourceDocument: 'Example Roofing installation manual',
     sourceRevision: 'Rev 4',
+    technicalNotes: 'Fix with the manufacturer fastener pattern.',
     verifiedAt: null,
     verifiedBy: '',
     effectiveFrom: '2026-07-01',
@@ -83,7 +87,7 @@ describe('what a specification still needs', () => {
 describe('verification state is derived, never typed in', () => {
   it('starts as a placeholder and becomes partial once values arrive', () => {
     expect(deriveVerificationState({ ...complete(), effectiveCoverMm: null, material: '' })).toBe('PARTIAL');
-    expect(deriveVerificationState({ ...complete({ name: '' , material: '', thicknessMm: null, effectiveCoverMm: null, minPitchDeg: null, maxLengthMm: null, lapLongitudinalMm: null, lapTransverseMm: null, fixingPerSheet: null, sheetPriceCentsPerM: null, flashingGirthMm: null, manufacturer: '' }) })).toBe('PLACEHOLDER');
+    expect(deriveVerificationState({ ...complete({ name: '' , manufacturer: '', category: '', material: '', thicknessMm: null, weightKgPerM2: null, effectiveCoverMm: null, minPitchDeg: null, maxLengthMm: null, minLengthMm: null, lapLongitudinalMm: null, lapTransverseMm: null, fixingPerSheet: null, sheetPriceCentsPerM: null, flashingGirthMm: null }) })).toBe('PLACEHOLDER');
   });
 
   it('keeps synthetic development data a placeholder however complete it looks', () => {
@@ -168,6 +172,55 @@ describe('changing a specification keeps the old one', () => {
     expect(superseded!.spec.effectiveCoverMm).toBe(762);
     expect(superseded!.spec.verifiedAt).toBe(NOW);
     expect(superseded!.spec.verificationState).toBe('VERIFIED');
+  });
+
+  it('treats a weight, a minimum length or a category as part of the specification', () => {
+    const current = verified();
+    const weighed = applyCatalogueEdit(
+      current,
+      { weightKgPerM2: 4.35 },
+      { now: NOW, isReferenced: false, makeRevisionId: () => 'rev-1' },
+    );
+    expect(weighed.profile.revision).toBe('2');
+    expect(weighed.profile.weightKgPerM2).toBe(4.35);
+    expect(weighed.profile.verifiedAt).toBeNull();
+    expect(weighed.superseded!.spec.weightKgPerM2).toBe(4.2);
+
+    const shortened = applyCatalogueEdit(
+      current,
+      { minLengthMm: 900 },
+      { now: NOW, isReferenced: false, makeRevisionId: () => 'rev-2' },
+    );
+    expect(shortened.profile.revision).toBe('2');
+    expect(shortened.superseded!.spec.minLengthMm).toBe(600);
+
+    const recategorised = applyCatalogueEdit(
+      current,
+      { category: 'Wall cladding' },
+      { now: NOW, isReferenced: false, makeRevisionId: () => 'rev-3' },
+    );
+    expect(recategorised.profile.revision).toBe('2');
+    expect(recategorised.superseded!.spec.category).toBe('Roofing sheet');
+
+    const annotated = applyCatalogueEdit(
+      current,
+      { technicalNotes: 'Not for coastal use.' },
+      { now: NOW, isReferenced: false, makeRevisionId: () => 'rev-4' },
+    );
+    expect(annotated.profile.revision).toBe('2');
+    expect(annotated.superseded!.spec.technicalNotes).toBe('Fix with the manufacturer fastener pattern.');
+  });
+
+  it('will not verify a product whose category, weight or minimum length is unrecorded', () => {
+    const record = complete({ category: '', weightKgPerM2: null, minLengthMm: null });
+    expect(missingSpecifications(record)).toEqual([
+      'product category',
+      'weight per square metre',
+      'minimum sheet length',
+    ]);
+    expect(() => verifyProfile(record, { verifiedAt: NOW, verifiedBy: 'Mitchell' })).toThrow(
+      /product category, weight per square metre, minimum sheet length/,
+    );
   });
 
   it('leaves the record alone when nothing changed', () => {

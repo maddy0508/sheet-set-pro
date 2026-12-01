@@ -8,12 +8,15 @@ function profile(overrides: Partial<CatalogueProfile> = {}): CatalogueProfile {
     id: 'cat-1',
     manufacturer: 'Example Roofing',
     name: 'Corrugated 0.42',
+    category: 'Roofing sheet',
     material: 'Steel',
     thicknessMm: 0.42,
     coating: 'AZ150',
+    weightKgPerM2: 4.2,
     effectiveCoverMm: 762,
     minPitchDeg: 5,
     maxLengthMm: 8200,
+    minLengthMm: 600,
     lapLongitudinalMm: 0,
     lapTransverseMm: 150,
     sheetPriceCentsPerM: 2350,
@@ -25,6 +28,7 @@ function profile(overrides: Partial<CatalogueProfile> = {}): CatalogueProfile {
     sourceNote: '',
     sourceDocument: 'Installation manual',
     sourceRevision: 'Rev 4',
+    technicalNotes: 'Fasten per the printed manual.',
     verifiedAt: '2026-11-20T00:00:00.000Z',
     verifiedBy: 'Mitchell',
     effectiveFrom: '2026-07-01',
@@ -52,6 +56,20 @@ describe('the catalogue card', () => {
     expect(html).toContain('Order grade available');
     expect(html).toContain('Installation manual');
     expect(html).not.toContain('Not usable for order grade');
+  });
+
+  it('shows the category, the weight and the minimum length with the specification', () => {
+    const html = render(profile());
+    expect(html).toContain('Roofing sheet');
+    expect(html).toContain('4.2 kg/m²');
+    expect(html).toContain('600 mm');
+  });
+
+  it('says a weight or a minimum length is not recorded rather than showing a number', () => {
+    const html = render(profile({ weightKgPerM2: null, minLengthMm: null }));
+    expect(html).toContain('data-testid="profile-weight">Weight: —<');
+    expect(html).toContain('data-testid="profile-min-length">Min length: —<');
+    expect(html).not.toContain('kg/m²');
   });
 
   it('names what blocks an unverified product', () => {

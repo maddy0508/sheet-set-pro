@@ -79,6 +79,28 @@ describe('catalogue revisions are saved with the workspace', () => {
     expect(back).toEqual(profile());
   });
 
+  it('carries the product detail columns through the row mapping', () => {
+    const record = profile({
+      category: 'Roofing sheet',
+      weightKgPerM2: 4.2,
+      minLengthMm: 600,
+      technicalNotes: 'Fasten per the printed manual.',
+    });
+    const row = TABLE_PLANS.catalogue.toRow(record, BUSINESS);
+    expect(row.category).toBe('Roofing sheet');
+    expect(row.weight_kg_per_m2).toBe(4.2);
+    expect(row.min_length_mm).toBe(600);
+    expect(row.technical_notes).toBe('Fasten per the printed manual.');
+    expect(TABLE_PLANS.catalogue.fromRow(row)).toEqual(record);
+  });
+
+  it('reads an absent weight and minimum length back as not recorded, never as zero', () => {
+    const record = profile({ weightKgPerM2: null, minLengthMm: null });
+    const back = TABLE_PLANS.catalogue.fromRow(TABLE_PLANS.catalogue.toRow(record, BUSINESS));
+    expect(back.weightKgPerM2).toBeNull();
+    expect(back.minLengthMm).toBeNull();
+  });
+
   it('writes a new revision as an insert and never as an update of the old one', () => {
     const before = workspace();
     const after = { ...before, catalogueRevisions: [superseded()] };

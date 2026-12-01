@@ -206,6 +206,77 @@ select tests.expect_zero(
   $q$select 1 from public.catalogue_revisions where id = 'eeeeeeee-1111-4111-8111-000000000002'$q$
 );
 
+-- Product detail columns travel through the real save path ----------------------
+select public.save_workspace(
+  '00000000-0000-4000-8000-000000000001',
+  null,
+  jsonb_build_object('catalogue_profiles', jsonb_build_array(jsonb_build_object(
+    'id', 'cat-detail-1',
+    'manufacturer', 'Example Roofing Pty Ltd',
+    'name', 'Detail Test 0.42',
+    'category', 'Roofing sheet',
+    'material', 'Steel',
+    'thickness_mm', 0.42,
+    'coating', 'AZ150',
+    'weight_kg_per_m2', 4.2,
+    'effective_cover_mm', 762,
+    'min_pitch_deg', 5,
+    'max_length_mm', 8200,
+    'min_length_mm', 600,
+    'lap_longitudinal_mm', 0,
+    'lap_transverse_mm', 150,
+    'sheet_price_cents_per_m', 2350,
+    'fixing_per_sheet', 12,
+    'flashing_girth_mm', 200,
+    'technical_notes', 'Fasten per the printed manual.',
+    'source_type', 'REAL',
+    'price_basis', 'ENTERED',
+    'source_note', '',
+    'source_document', '',
+    'source_revision', '',
+    'revision', '1',
+    'effective_from', '2026-12-01'
+  ))),
+  '{}'::jsonb
+);
+
+select tests.record(
+  'a product saves its category, weight, minimum length and technical notes',
+  (select category = 'Roofing sheet'
+          and weight_kg_per_m2 = 4.2
+          and min_length_mm = 600
+          and technical_notes = 'Fasten per the printed manual.'
+     from public.catalogue_profiles where id = 'cat-detail-1'),
+  'the detail columns round-trip through save_workspace'
+);
+
+-- An older client sends only the columns it knows about. The ones it omits keep their values.
+select public.save_workspace(
+  '00000000-0000-4000-8000-000000000001',
+  null,
+  jsonb_build_object('catalogue_profiles', jsonb_build_array(jsonb_build_object(
+    'id', 'cat-detail-1',
+    'manufacturer', 'Example Roofing Pty Ltd',
+    'material', 'Steel',
+    'name', 'Detail Test 0.42 (renamed)'
+  ))),
+  '{}'::jsonb
+);
+
+select tests.record(
+  'a save that omits the detail columns leaves them alone',
+  (select weight_kg_per_m2 = 4.2 and min_length_mm = 600 and category = 'Roofing sheet'
+          and name = 'Detail Test 0.42 (renamed)'
+     from public.catalogue_profiles where id = 'cat-detail-1'),
+  'an older client cannot wipe a weight it does not know about'
+);
+
+select tests.expect_error(
+  'a minimum sheet length longer than the maximum is refused',
+  $q$update public.catalogue_profiles set min_length_mm = 9000 where id = 'cat-detail-1'$q$,
+  'catalogue_length_order'
+);
+
 -- Access control ------------------------------------------------------------------
 reset role;
 set role authenticated;
@@ -250,7 +321,7 @@ select tests.expect_zero(
 -- Report -------------------------------------------------------------------------
 select n, case when ok then 'PASS' else 'FAIL' end as result, name, detail
   from tests.results where n > (
-    select coalesce(max(n), 0) - 22 from tests.results
+    select coalesce(max(n), 0) - 25 from tests.results
   )
   order by n;
 

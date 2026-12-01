@@ -14,11 +14,13 @@ export function searchableText(profile: CatalogueProfile): string {
   return [
     profile.name,
     profile.manufacturer,
+    profile.category,
     profile.material,
     profile.coating,
     profile.sourceDocument,
     profile.sourceRevision,
     profile.sourceNote,
+    profile.technicalNotes,
     profile.revision,
   ]
     .join(' ')

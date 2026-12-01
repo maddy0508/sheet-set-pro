@@ -18,12 +18,15 @@ function profile(overrides: Partial<CatalogueProfile> = {}): CatalogueProfile {
     id: 'cat-1',
     manufacturer: 'Example Roofing',
     name: 'Corrugated 0.42',
+    category: 'Roofing sheet',
     material: 'Steel',
     thicknessMm: 0.42,
     coating: 'AZ150',
+    weightKgPerM2: 4.2,
     effectiveCoverMm: 762,
     minPitchDeg: 5,
     maxLengthMm: 8200,
+    minLengthMm: 600,
     lapLongitudinalMm: 0,
     lapTransverseMm: 150,
     sheetPriceCentsPerM: 2350,
@@ -35,6 +38,7 @@ function profile(overrides: Partial<CatalogueProfile> = {}): CatalogueProfile {
     sourceNote: '',
     sourceDocument: 'Installation manual',
     sourceRevision: 'Rev 4',
+    technicalNotes: 'Fasten per the printed manual.',
     verifiedAt: '2026-11-20T00:00:00.000Z',
     verifiedBy: 'Mitchell',
     effectiveFrom: '2026-07-01',
@@ -45,10 +49,16 @@ function profile(overrides: Partial<CatalogueProfile> = {}): CatalogueProfile {
 }
 
 const RECORDS = [
-  profile({ id: 'a', name: 'Corrugated 0.42', verificationState: 'VERIFIED' }),
+  profile({
+    id: 'a',
+    name: 'Corrugated 0.42',
+    verificationState: 'VERIFIED',
+    technicalNotes: 'Fasten per the fastener pattern.',
+  }),
   profile({
     id: 'b',
     name: 'Standing Seam 0.55',
+    category: 'Wall cladding',
     manufacturer: 'Another Supplier',
     verificationState: 'PARTIAL',
     sourceDocument: '',
@@ -70,6 +80,14 @@ describe('finding a product in the catalogue', () => {
       manufacturer: 'SYNTHETIC — example',
     });
     expect(byManufacturer.map((row) => row.id)).toEqual(['c']);
+  });
+
+  it('finds a product by its category or by a technical note', () => {
+    expect(searchableText(RECORDS[0])).toContain('roofing sheet');
+    const byCategory = filterCatalogue(RECORDS, { text: 'cladding', filter: 'all', manufacturer: ALL_MANUFACTURERS });
+    expect(byCategory.map((row) => row.id)).toEqual(['b']);
+    const byNote = filterCatalogue(RECORDS, { text: 'fastener pattern', filter: 'all', manufacturer: ALL_MANUFACTURERS });
+    expect(byNote.map((row) => row.id)).toEqual(['a']);
   });
 
   it('filters by status without leaking archived records into the working lists', () => {

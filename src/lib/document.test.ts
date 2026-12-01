@@ -1,4 +1,3 @@
-import { readFileSync } from 'node:fs';
 import { deflateSync, inflateSync } from 'node:zlib';
 import { describe, expect, it } from 'vitest';
 import { PDFDict, PDFDocument, PDFName, PDFRawStream } from 'pdf-lib';
@@ -11,7 +10,7 @@ import {
   quoteDocument,
   verifyDocument,
 } from '@/lib/document';
-import { dataUrlBytes, documentLogo, renderPdf } from '@/lib/pdf';
+import { dataUrlBytes, documentLogo, loadBrandLogo, renderPdf } from '@/lib/pdf';
 
 const company: Company = {
   id: 'company-1',
@@ -493,15 +492,26 @@ describe('the business logo on a document', () => {
   });
 });
 
-describe('the logo that ships with the app', () => {
-  it('is a PNG the PDF renderer can embed, and it goes on the letterhead', async () => {
-    const bytes = readFileSync('public/branding/logo.png');
+describe('the logo the business supplies', () => {
+  it('embeds a supplied PNG on the letterhead', async () => {
+    const bytes = onePixelPng();
     expect(Array.from(bytes.subarray(0, 4))).toEqual([0x89, 0x50, 0x4e, 0x47]);
 
     const doc = quoteDocument({ quote, job, customer, company, catalogueVerified: false });
-    const parsed = await PDFDocument.load(await renderPdf(doc, { logo: new Uint8Array(bytes) }));
+    const parsed = await PDFDocument.load(await renderPdf(doc, { logo: bytes }));
     expect(imageCount(parsed)).toBe(1);
     expect(pdfText(parsed)).toContain('Q-0003');
+  });
+
+  it('renders the letterhead without one when no artwork is installed', async () => {
+    // The artwork is supplied by the business (uploaded in Settings), not by the repository.
+    const installed = await loadBrandLogo();
+    expect(installed === null || installed.byteLength > 0).toBe(true);
+
+    const doc = quoteDocument({ quote, job, customer, company, catalogueVerified: false });
+    const parsed = await PDFDocument.load(await renderPdf(doc, { logo: installed }));
+    expect(pdfText(parsed)).toContain('Q-0003');
+    expect(pdfText(parsed)).toContain(company.displayName);
   });
 });
 

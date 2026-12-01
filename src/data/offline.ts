@@ -112,6 +112,12 @@ export function normaliseState(saved: AppState): AppState {
     ...profile,
     archivedAt: profile.archivedAt ?? null,
     verifiedAt: profile.verifiedAt ?? null,
+    // Category, weight, minimum length and technical notes arrived together. A product saved
+    // before them has none of them, and "not recorded" is the truth: an empty value, never a guess.
+    category: profile.category ?? '',
+    weightKgPerM2: profile.weightKgPerM2 ?? null,
+    minLengthMm: profile.minLengthMm ?? null,
+    technicalNotes: profile.technicalNotes ?? '',
   }));
   return merged;
 }
