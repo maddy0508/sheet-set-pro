@@ -1,26 +1,29 @@
 # Brand assets
 
-`logo.png` is the Mitchell's Metal Roofing logo used on quotes and invoices, in the on-screen
-document preview and in the rendered PDF. Keep that exact name and path if you place the file here.
+`logo.png` is the Mitchell's Metal Roofing logo. It is used on quotes and invoices, in the
+on-screen document preview and in the rendered PDF.
 
-## The file is not in the repository
+## Where the logo on a document comes from
 
-The artwork is the business's own and is not committed. Replacement artwork is being prepared
-separately, so no image is kept here in the meantime. There are two ways to get a logo onto a
-document, and neither blocks issuing one:
+1. The logo captured with the document when it was issued. A document already with a customer
+   keeps the artwork it was sent with, whatever happens in Settings afterwards.
+2. Otherwise the logo uploaded in Settings.
+3. Otherwise this file.
 
-- Upload it in Settings. It is scaled to fit, stored with the workspace, and captured into the
-  snapshot of every document issued afterwards, so a later change cannot rewrite a document that
-  has already gone to a customer.
-- Or drop the file in at `public/branding/logo.png` and rebuild. It is used only when the business
-  has not uploaded one of its own.
+That order means changing the artwork never rewrites history, and a document is never blocked by
+a missing image.
+
+## The file in this directory
+
+Uploaded by the business: 2048 × 1372, 8-bit RGBA, 1.12 MB. It is the supplied artwork with an
+alpha channel, so it sits on both light and dark surfaces. The PDF letterhead draws it at up to
+150 × 56 pt with the aspect ratio kept, and the business name and details below it.
+
+If a replacement is supplied, keep this name and path. There is no vector or layered original in
+the repository; if one arrives, prefer it over the raster for print.
 
 ## Rules the renderer keeps
 
 - PNG or JPEG. Alpha is preserved.
-- Drawn at up to 150 × 56 pt on the PDF letterhead, aspect ratio kept, with the business name and
-  details below it.
-- If no logo is available, unreadable, or not an image, the document renders without one. A quote
-  is never blocked by a missing asset.
-- A logo with an opaque white background is only used on light surfaces (`doc-preview` and the PDF
-  page), never on the dark app chrome.
+- Scaled to fit, never stretched.
+- If no logo is available, unreadable, or not an image, the document renders without one.
